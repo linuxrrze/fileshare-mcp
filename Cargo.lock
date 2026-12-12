@@ -587,6 +587,7 @@ dependencies = [
  "base64 0.22.1",
  "data-encoding",
  "futures-util",
+ "hmac 0.13.0",
  "humantime",
  "memchr",
  "mime_guess",

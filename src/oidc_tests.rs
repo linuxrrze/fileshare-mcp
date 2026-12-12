@@ -55,7 +55,7 @@ Xk+3hjHK3EX4p8ssVJXQ6y8UdXN2JgAFwQdDX8YZfp6nwW1FPvezI9IzgPvlqoJs
 const APP: &str = "app.example";
 const ORIGIN: &str = "https://app.example";
 const SESSION: &str = "__Host-fs_session";
-const LOGIN: &str = "__Secure-fs_login";
+const LOGIN: &str = "__Host-fs_login";
 
 #[derive(Clone)]
 struct Who {
@@ -211,6 +211,9 @@ async fn token(State(idp): State<Idp>, Form(f): Form<HashMap<String, String>>) -
 async fn userinfo(State(idp): State<Idp>, h: HeaderMap) -> Response {
     let tok = crate::upload::bearer(&h).unwrap_or("").to_string();
     match idp.access.lock().unwrap().get(&tok) {
+        Some(w) if w.extra["userinfo_fail"] == true => {
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
         Some(w) => Json(json!({"sub": w.sub, "groups": w.userinfo_groups})).into_response(),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
@@ -324,6 +327,11 @@ fn put(name: &str, data: &str) -> Request<Body> {
 
 /// Full login; returns the session cookie value.
 async fn login(t: &T, w: &Who) -> Result<String, (StatusCode, String)> {
+    login_with(t, w, None).await
+}
+
+/// Full login from a browser that may still hold a session cookie.
+async fn login_with(t: &T, w: &Who, prev: Option<&str>) -> Result<String, (StatusCode, String)> {
     let r = send(&t.app, req("GET", "/auth/login?next=/me", None, None)).await;
     assert!(r.status().is_redirection(), "{}", r.status());
     let loc = r.headers()[header::LOCATION].to_str().unwrap().to_string();
@@ -337,7 +345,13 @@ async fn login(t: &T, w: &Who) -> Result<String, (StatusCode, String)> {
         &t.app,
         Request::get(format!("/auth/callback?code={code}&state={state}"))
             .header(header::HOST, APP)
-            .header(header::COOKIE, format!("{LOGIN}={login_cookie}"))
+            .header(
+                header::COOKIE,
+                match prev {
+                    Some(p) => format!("{SESSION}={p}; {LOGIN}={login_cookie}"),
+                    None => format!("{LOGIN}={login_cookie}"),
+                },
+            )
             .body(Body::empty())
             .unwrap(),
     )
@@ -444,6 +458,77 @@ async fn login_csrf_and_forged_tokens_fail() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_hardening() {
+    let t = setup(|_| {}).await;
+    // The login cookie is __Host- (sibling hosts can't plant one) and signed.
+    let r = send(&t.app, req("GET", "/auth/login", None, None)).await;
+    let sc = r.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(sc.starts_with(&format!("{LOGIN}=")), "{sc}");
+    assert!(sc.contains("Path=/;") && sc.contains("Secure") && sc.contains("HttpOnly"));
+    assert!(!sc.contains("Domain"));
+    let cookie_a = set_cookie(&r, LOGIN).unwrap();
+    // A valid login cookie of another login (the attacker's own) doesn't
+    // fit this callback's state.
+    let r = send(&t.app, req("GET", "/auth/login", None, None)).await;
+    let loc = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+    let (code, state) = t.idp.authorize(&loc, &who("ann", &["staff"]));
+    let r = send(
+        &t.app,
+        Request::get(format!("/auth/callback?code={code}&state={state}"))
+            .header(header::HOST, APP)
+            .header(header::COOKIE, format!("{LOGIN}={cookie_a}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(set_cookie(&r, SESSION).is_none());
+
+    // Provider errors show the error code only, not text from the link.
+    let r = send(
+        &t.app,
+        req(
+            "GET",
+            "/auth/callback?error=access_denied%3Cb%3E&error_description=Call%20%2B49%20now",
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let body = text(r).await;
+    assert!(body.contains("(access_deniedb)"), "{body}");
+    assert!(!body.contains("Call") && !body.contains("<b>"), "{body}");
+
+    // Logging in again replaces the browser's old session.
+    let w = who("ops2", &["ops"]);
+    let s1 = login(&t, &w).await.unwrap();
+    let s2 = login_with(&t, &w, Some(&s1)).await.unwrap();
+    assert_ne!(s1, s2);
+    let r = send(&t.app, req("GET", "/api/me", Some(&s1), None)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = send(&t.app, req("GET", "/api/me", Some(&s2), None)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // userinfo down: the login fails (502) instead of counting as "no
+    // groups", which would refuse the user and end their sessions.
+    let mut w2 = w.clone();
+    w2.groups = None;
+    w2.extra = json!({"userinfo_fail": true});
+    assert_eq!(login(&t, &w2).await.unwrap_err().0, StatusCode::BAD_GATEWAY);
+    let r = send(&t.app, req("GET", "/api/me", Some(&s2), None)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // The main page (it shows the user) isn't cached or framed.
+    let r = send(&t.app, req("GET", "/", Some(&s2), None)).await;
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(r.headers()[header::X_FRAME_OPTIONS], "DENY");
 }
 
 #[tokio::test]
@@ -929,4 +1014,32 @@ fn oidc_needs_isolated_content() {
         .check()
         .is_err()
     );
+    // https for the app and the provider; plain http only on loopback.
+    let ok = Config {
+        content_sandbox: true,
+        ..cfg.clone()
+    };
+    let with = |public: &str, issuer: &str| {
+        let mut c = ok.clone();
+        c.public_url = public.into();
+        c.oidc.as_mut().unwrap().issuer = issuer.into();
+        c.check()
+    };
+    assert!(with("https://app.example", "https://idp.example").is_ok());
+    assert!(with("http://app.example", "https://idp.example").is_err());
+    assert!(with("https://app.example", "http://idp.example").is_err());
+    for local in [
+        "http://localhost:8080",
+        "http://127.0.0.1:9000/realms/x",
+        "http://[::1]:8080",
+    ] {
+        assert!(with(local, local).is_ok(), "{local}");
+    }
+    for fake in [
+        "http://localhost.evil.example",
+        "http://127.0.0.1@evil.example",
+        "http://[::1].evil",
+    ] {
+        assert!(with("https://app.example", fake).is_err(), "{fake}");
+    }
 }

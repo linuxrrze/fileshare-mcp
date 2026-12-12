@@ -4,17 +4,15 @@
 //! - `GET /auth/callback`         finishes the login, sets the session cookie
 //! - `POST /auth/logout`          ends the session
 //!
-//! Login CSRF: the `state` is bound to the browser by a short-lived cookie
-//! and must come back unchanged; the nonce and PKCE verifier stay on the
-//! server. The ID token is verified by `openidconnect` (signature, issuer,
-//! audience, expiry, nonce). Groups are read from the verified token, or
-//! from the userinfo endpoint when the token doesn't carry the claim.
+//! Login CSRF: the `state`, PKCE verifier, nonce and return path travel in
+//! a short-lived `__Host-` cookie, signed with a per-process key (no server
+//! table that a flood of login starts could fill). The `state` in the
+//! callback must match the cookie's. The ID token is verified by
+//! `openidconnect` (signature, issuer, audience, expiry, nonce). Groups are
+//! read from the verified token, or from the userinfo endpoint when the
+//! token doesn't carry the claim.
 
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use axum::{
     Router,
@@ -24,13 +22,14 @@ use axum::{
     routing::{get, post},
 };
 use base64::Engine;
+use hmac::{KeyInit, Mac};
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, OAuth2TokenResponse,
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
     core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
     reqwest,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -57,16 +56,24 @@ pub struct OidcConfig {
 
 /// How long a started login may take.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
-/// Started logins kept at once (memory bound against login-start floods).
-const MAX_PENDING: usize = 10_000;
 /// Provider metadata incl. signing keys is refetched after this long.
 const METADATA_TTL: Duration = Duration::from_secs(3600);
 
-struct Pending {
-    verifier: String,
-    nonce: String,
-    next: String,
-    started: Instant,
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+/// A started login, kept in the browser's login cookie (signed).
+#[derive(Serialize, Deserialize)]
+struct LoginState {
+    /// OAuth `state`.
+    s: String,
+    /// PKCE verifier.
+    v: String,
+    /// Nonce.
+    n: String,
+    /// Where to go after the login.
+    x: String,
+    /// Started (unix seconds).
+    t: u64,
 }
 
 pub struct Oidc {
@@ -74,10 +81,14 @@ pub struct Oidc {
     redirect: String,
     http: reqwest::Client,
     metadata: tokio::sync::Mutex<Option<(CoreProviderMetadata, Instant)>>,
-    pending: Mutex<HashMap<String, Pending>>,
+    /// Signs login cookies; new on every start (a restart only cancels
+    /// logins in progress).
+    key: [u8; 32],
 }
 
-/// Cookie names: `__Host-`/`__Secure-` prefixes need https.
+/// Cookie names. On https both carry the `__Host-` prefix: the browser
+/// then refuses them from sibling hosts (the content host can't plant a
+/// login or session cookie with `Domain=`), and they need `Secure`.
 pub struct Cookies {
     pub session: &'static str,
     pub login: &'static str,
@@ -88,7 +99,7 @@ pub fn cookies(public_url: &str) -> Cookies {
     if public_url.starts_with("https://") {
         Cookies {
             session: "__Host-fs_session",
-            login: "__Secure-fs_login",
+            login: "__Host-fs_login",
             secure: true,
         }
     } else {
@@ -217,6 +228,9 @@ impl Oidc {
         let mut b = reqwest::ClientBuilder::new()
             // Following redirects would let the provider steer us (SSRF).
             .redirect(reqwest::redirect::Policy::none())
+            // An https issuer can't send us to plain-http endpoints (token,
+            // keys, userinfo) through its discovery document.
+            .https_only(cfg.issuer.starts_with("https://"))
             .timeout(Duration::from_secs(15));
         if let Some(f) = &cfg.ca_file {
             let pem = std::fs::read(f).map_err(|e| format!("OIDC_CA_FILE={f}: {e}"))?;
@@ -232,8 +246,32 @@ impl Oidc {
             http: b.build().map_err(|e| format!("OIDC http client: {e}"))?,
             cfg,
             metadata: tokio::sync::Mutex::new(None),
-            pending: Mutex::new(HashMap::new()),
+            key: rand::random(),
         })
+    }
+
+    fn mac(&self) -> HmacSha256 {
+        <HmacSha256 as KeyInit>::new_from_slice(&self.key).expect("any key length")
+    }
+
+    /// `base64url(json).base64url(hmac)`: cookie-safe characters only.
+    fn seal(&self, st: &LoginState) -> String {
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let body = b64.encode(serde_json::to_vec(st).unwrap_or_default());
+        let mut m = self.mac();
+        m.update(body.as_bytes());
+        format!("{body}.{}", b64.encode(m.finalize().into_bytes()))
+    }
+
+    /// The login state, if the cookie is ours, unaltered and not too old.
+    fn open(&self, cookie: &str) -> Option<LoginState> {
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let (body, tag) = cookie.split_once('.')?;
+        let mut m = self.mac();
+        m.update(body.as_bytes());
+        m.verify_slice(&b64.decode(tag).ok()?).ok()?;
+        let st: LoginState = serde_json::from_slice(&b64.decode(body).ok()?).ok()?;
+        (now_secs().saturating_sub(st.t) < LOGIN_TIMEOUT.as_secs()).then_some(st)
     }
 
     pub fn policy(&self) -> &Policy {
@@ -296,7 +334,7 @@ impl Oidc {
         .set_redirect_uri(redirect))
     }
 
-    /// Start a login: (provider URL to redirect to, state for the cookie).
+    /// Start a login: (provider URL to redirect to, login cookie value).
     pub async fn start(&self, next: String) -> Result<(String, String), LoginError> {
         let client = self.client(self.metadata(false).await?)?;
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
@@ -309,24 +347,14 @@ impl Oidc {
             req = req.add_scope(Scope::new(s.clone()));
         }
         let (url, state, nonce) = req.set_pkce_challenge(challenge).url();
-        let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        p.retain(|_, v| v.started.elapsed() < LOGIN_TIMEOUT);
-        if p.len() >= MAX_PENDING {
-            return Err(LoginError {
-                status: StatusCode::SERVICE_UNAVAILABLE,
-                msg: "Too many logins in progress, try again in a few minutes.".into(),
-            });
-        }
-        p.insert(
-            state.secret().clone(),
-            Pending {
-                verifier: verifier.secret().clone(),
-                nonce: nonce.secret().clone(),
-                next,
-                started: Instant::now(),
-            },
-        );
-        Ok((url.to_string(), state.secret().clone()))
+        let cookie = self.seal(&LoginState {
+            s: state.secret().clone(),
+            v: verifier.secret().clone(),
+            n: nonce.secret().clone(),
+            x: next,
+            t: now_secs(),
+        });
+        Ok((url.to_string(), cookie))
     }
 
     /// Finish a login: the verified user (not yet checked against the
@@ -334,23 +362,17 @@ impl Oidc {
     pub async fn finish(
         &self,
         state: &str,
-        cookie_state: Option<&str>,
+        login_cookie: Option<&str>,
         code: &str,
     ) -> Result<(User, String), LoginError> {
         // The state must be the one this browser started with.
-        if !cookie_state.is_some_and(|c| crate::upload::ct_eq(c, state)) {
-            return Err(LoginError::bad(
-                "Login failed: the login was started in another browser or tab, or took too long. Please try again.",
-            ));
-        }
-        let pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(state)
-            .filter(|p| p.started.elapsed() < LOGIN_TIMEOUT)
+        let pending = login_cookie
+            .and_then(|c| self.open(c))
+            .filter(|p| crate::upload::ct_eq(&p.s, state))
             .ok_or_else(|| {
-                LoginError::bad("Login failed: unknown or expired login. Please try again.")
+                LoginError::bad(
+                    "Login failed: the login was started in another browser or tab, or took too long. Please try again.",
+                )
             })?;
 
         let m = self.metadata(false).await?;
@@ -359,14 +381,14 @@ impl Oidc {
         let token = client
             .exchange_code(AuthorizationCode::new(code.to_string()))
             .map_err(|e| LoginError::upstream("token endpoint", e))?
-            .set_pkce_verifier(PkceCodeVerifier::new(pending.verifier))
+            .set_pkce_verifier(PkceCodeVerifier::new(pending.v))
             .request_async(&self.http)
             .await
             .map_err(|e| LoginError::upstream("code exchange", e))?;
         let id_token = token
             .id_token()
             .ok_or_else(|| LoginError::upstream("token response", "no ID token"))?;
-        let nonce = Nonce::new(pending.nonce);
+        let nonce = Nonce::new(pending.n);
         let sub = match id_token.claims(&client.id_token_verifier(), &nonce) {
             Ok(c) => c.subject().as_str().to_string(),
             Err(first) => {
@@ -393,7 +415,7 @@ impl Oidc {
         {
             groups = self
                 .userinfo_groups(url, token.access_token().secret(), &sub)
-                .await;
+                .await?;
         }
         let groups = groups.unwrap_or_default();
         let user = User {
@@ -407,17 +429,22 @@ impl Oidc {
             groups,
             last_login: now_secs(),
         };
-        Ok((user, pending.next))
+        // Checked when the login started; the cookie is signed, but check
+        // again rather than trust it.
+        Ok((user, safe_next(Some(&pending.x))))
     }
 
     /// Groups from the userinfo endpoint (JSON responses only); the `sub`
-    /// there must match the ID token's.
+    /// there must match the ID token's. `Ok(None)`: the claim isn't there
+    /// either. A failed request fails the login: taking it for "no groups"
+    /// would refuse the user and revoke their sessions and tokens over an
+    /// outage.
     async fn userinfo_groups(
         &self,
         url: openidconnect::url::Url,
         access: &str,
         sub: &str,
-    ) -> Option<Vec<String>> {
+    ) -> Result<Option<Vec<String>>, LoginError> {
         let r = self
             .http
             .get(url)
@@ -425,18 +452,26 @@ impl Oidc {
             .header(header::ACCEPT, "application/json")
             .send()
             .await
-            .inspect_err(|e| tracing::warn!("oidc userinfo: {e}"))
-            .ok()?;
+            .map_err(|e| LoginError::upstream("userinfo request", e))?;
         if !r.status().is_success() {
-            tracing::warn!("oidc userinfo: HTTP {}", r.status());
-            return None;
+            return Err(LoginError::upstream(
+                "userinfo request",
+                format!("HTTP {}", r.status()),
+            ));
         }
-        let v: Value = serde_json::from_slice(&r.bytes().await.ok()?).ok()?;
+        let body = r
+            .bytes()
+            .await
+            .map_err(|e| LoginError::upstream("userinfo request", e))?;
+        let v: Value = serde_json::from_slice(&body)
+            .map_err(|e| LoginError::upstream("userinfo response (not JSON)", e))?;
         if v.get("sub").and_then(Value::as_str) != Some(sub) {
-            tracing::warn!("oidc userinfo: sub doesn't match the ID token");
-            return None;
+            return Err(LoginError::upstream(
+                "userinfo response",
+                "sub doesn't match the ID token",
+            ));
         }
-        extract_groups(&v, &self.cfg.groups_claim)
+        Ok(extract_groups(&v, &self.cfg.groups_claim))
     }
 }
 
@@ -467,17 +502,18 @@ async fn login(State(st): State<Shared>, Query(q): Query<LoginQuery>) -> Respons
     let Some(oidc) = &st.oidc else {
         return (StatusCode::NOT_FOUND, "login is not configured\n").into_response();
     };
-    let (url, state) = match oidc.start(safe_next(q.next.as_deref())).await {
+    let (url, login) = match oidc.start(safe_next(q.next.as_deref())).await {
         Ok(x) => x,
         Err(e) => return no_store(e.into_response()),
     };
     let c = cookies(&st.cfg.public_url);
     let mut r = Redirect::to(&url).into_response();
+    // `__Host-` needs Path=/.
     if let Ok(v) = HeaderValue::from_str(&set_cookie(
         &c,
         c.login,
-        &state,
-        "/auth/",
+        &login,
+        "/",
         Some(LOGIN_TIMEOUT.as_secs()),
     )) {
         r.headers_mut().append(header::SET_COOKIE, v);
@@ -506,8 +542,21 @@ async fn callback(
     let users = st.users.clone();
     let res = async {
         if let Some(e) = q.error {
-            let d = q.error_description.unwrap_or_default();
-            return Err(LoginError::bad(format!("Login was refused: {e} {d}")));
+            // Anyone can link to the callback with any text: show only the
+            // error code (OAuth codes are plain ASCII words), log the rest.
+            tracing::info!(
+                error = %e.chars().take(100).collect::<String>(),
+                description = %q.error_description.unwrap_or_default().chars().take(300).collect::<String>(),
+                "login refused by the identity provider"
+            );
+            let code: String = e
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take(64)
+                .collect();
+            return Err(LoginError::bad(format!(
+                "The identity provider refused the login ({code})."
+            )));
         }
         let (Some(code), Some(state)) = (q.code, q.state) else {
             return Err(LoginError::bad("Login failed: incomplete response."));
@@ -534,7 +583,13 @@ async fn callback(
             });
         }
         let users = users.clone();
+        // A fresh session for every login; one this browser still had ends
+        // (no session fixation, no orphaned sessions).
+        let previous = cookie(&headers, c.session).map(str::to_string);
         let session = tokio::task::spawn_blocking(move || {
+            if let Some(p) = previous {
+                users.delete_session(&p);
+            }
             users.save_user(&user)?;
             users.create_session(&user, ttl).map(|s| (s, user))
         })
@@ -568,7 +623,7 @@ async fn callback(
         Err(e) => e.into_response(),
     };
     // The login cookie has done its job either way.
-    if let Ok(v) = HeaderValue::from_str(&set_cookie(&c, c.login, "", "/auth/", Some(0))) {
+    if let Ok(v) = HeaderValue::from_str(&set_cookie(&c, c.login, "", "/", Some(0))) {
         r.headers_mut().append(header::SET_COOKIE, v);
     }
     no_store(r)
@@ -611,6 +666,53 @@ mod tests {
             assert_eq!(safe_next(Some(bad)), "/", "{bad}");
         }
         assert_eq!(safe_next(None), "/");
+    }
+
+    fn oidc() -> Oidc {
+        let cfg = OidcConfig {
+            issuer: "https://idp.example".into(),
+            client_id: "c".into(),
+            client_secret: None,
+            scopes: vec![],
+            groups_claim: "groups".into(),
+            policy: Policy::default(),
+            ca_file: None,
+        };
+        Oidc::new(cfg, "https://app.example").unwrap()
+    }
+
+    #[test]
+    fn login_cookie_is_signed_and_expires() {
+        let o = oidc();
+        let st = |t| LoginState {
+            s: "state".into(),
+            v: "verifier".into(),
+            n: "nonce".into(),
+            x: "/me".into(),
+            t,
+        };
+        let c = o.seal(&st(now_secs()));
+        assert!(
+            c.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+        );
+        assert_eq!(o.open(&c).unwrap().v, "verifier");
+        // Altered body or tag, another instance's key, too old: refused.
+        let (body, tag) = c.split_once('.').unwrap();
+        let mut forged = serde_json::from_slice::<LoginState>(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(body)
+                .unwrap(),
+        )
+        .unwrap();
+        forged.x = "/evil".into();
+        let forged_body = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&forged).unwrap());
+        assert!(o.open(&format!("{forged_body}.{tag}")).is_none());
+        assert!(o.open(&format!("{body}.{}", &tag[1..])).is_none());
+        assert!(o.open(body).is_none());
+        assert!(oidc().open(&c).is_none());
+        assert!(o.open(&o.seal(&st(now_secs() - 601))).is_none());
     }
 
     #[test]

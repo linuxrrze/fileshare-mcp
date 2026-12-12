@@ -7,6 +7,7 @@ edition = "2024"
 axum = "0.8.9"
 base64 = "0.22"
 data-encoding = "2.11.1"
+hmac = "0.13"
 futures-util = { version = "0.3.34", default-features = false }
 humantime = "2.4.0"
 memchr = "2.8.3"

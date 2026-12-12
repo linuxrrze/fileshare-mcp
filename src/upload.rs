@@ -616,7 +616,7 @@ async fn delete_share(
     }
 }
 
-async fn index(State(state): State<Shared>, Extension(access): Extension<Access>) -> Html<String> {
+async fn index(State(state): State<Shared>, Extension(access): Extension<Access>) -> Response {
     let cfg = &state.cfg;
     let conf = serde_json::json!({
         "uploadAllowed": access.write,
@@ -635,7 +635,19 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         "version": env!("CARGO_PKG_VERSION"),
     });
     // The user name comes from the identity provider: keep it inert.
-    Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string().replace('<', "\\u003c")))
+    let page = Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string().replace('<', "\\u003c")));
+    // The page shows who is logged in and offers their actions: never from
+    // a cache, never in another site's frame (clickjacking).
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::REFERRER_POLICY, "same-origin"),
+        ],
+        page,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

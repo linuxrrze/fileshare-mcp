@@ -58,6 +58,65 @@ and fonts load. Anyone who can send those requests already has the URL.
 Ideally put `CONTENT_URL` on its own registrable domain, not a subdomain of
 your homelab domain. With the sandbox on this matters much less.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph clients["Who connects"]
+        direction TB
+        user["Logged-in user<br/>(browser)"]
+        anon["Anonymous uploader<br/>(browser, curl)"]
+        script["Script / CI"]
+        agent["MCP client / agent"]
+        recip["Upload-link recipient"]
+        viewer["Anyone with a share link"]
+    end
+
+    subgraph app["App host: PUBLIC_URL"]
+        direction TB
+        pages["/ and /me<br/>pages"]
+        api["/api/upload, /api/drop<br/>/api/share, /api/me/*"]
+        drop["/d/#lt;token#gt;<br/>upload link page"]
+        mcp["/mcp"]
+        auth["/auth/login<br/>/auth/callback"]
+    end
+
+    content["Content host: CONTENT_URL<br/>/s/#lt;token#gt;/… read only, sandboxed"]
+    idp[("OIDC provider<br/>(optional)")]
+    data[("DATA_DIR<br/>shares, upload links,<br/>users, sessions, tokens")]
+
+    user -- "session cookie<br/>writes need the app's Origin" --> pages
+    user -- "session cookie" --> api
+    user -. "1 login redirect" .-> idp
+    idp -. "2 code + state" .-> auth
+    auth -- "3 code exchange, keys,<br/>userinfo (server to server)" --> idp
+    anon -- "no credentials<br/>WRITE_ALLOWED_NETS, UPLOAD_TOKEN" --> api
+    script -- "Bearer fsp_… (PAT)<br/>or UPLOAD_TOKEN" --> api
+    agent -- "Bearer fsp_… (PAT)<br/>or MCP_API_KEY" --> mcp
+    recip -- "token in the link,<br/>no login" --> drop
+    viewer -- "token in the link" --> content
+    app --> data
+    content --> data
+```
+
+**Access methods:**
+
+| Method | Credential | Where | Allows |
+| --- | --- | --- | --- |
+| Share link | the 26-character token in the URL | content host, `/s/<token>/…` | reading that share until it expires |
+| Upload link | the token in the URL | `/d/<token>` | uploading into that one link while it's open (see "Upload links") |
+| Delete token | `X-Delete-Token` (returned on upload) | `DELETE /api/share/<token>` | deleting that share |
+| Personal access token | `Authorization: Bearer fsp_…` | `/api/*`, `/mcp` | what its user may do (upload role, own shares); not token management |
+| Browser login | session cookie, after OIDC login | `/`, `/me`, `/api/*` | upload (`OIDC_UPLOAD_GROUPS`), list and delete own shares, manage tokens; admins: everyone's shares |
+| `MCP_API_KEY` | `Authorization: Bearer …` or `X-API-Key` | `/mcp` | the MCP tools without a user: shares it creates have no owner |
+| Anonymous | none; `UPLOAD_TOKEN` if set | `/`, `/api/upload`, `/api/drop` | uploading from `WRITE_ALLOWED_NETS`; off with `REQUIRE_LOGIN` |
+
+Credentials don't cross over: `/mcp` ignores the session cookie, the
+content host never receives it (`__Host-` cookie on the app host), and an
+access token can't create or revoke tokens. The OIDC provider is only
+needed for browser logins. Tokens, share links and upload links work while
+it's down.
+
 ## Usage
 
 ### Web
@@ -302,8 +361,34 @@ claude mcp add --transport http fileshare https://share.example.de/mcp --header 
 
 **Identity provider setup:** create a confidential OIDC client with the
 redirect URI `<PUBLIC_URL>/auth/callback`. The login uses the authorization
-code flow with PKCE. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
-`OIDC_CLIENT_SECRET`. If the provider uses an internal CA, set
+code flow with PKCE:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant F as fileshare (PUBLIC_URL)
+    participant P as OIDC provider
+    B->>F: GET /auth/login?next=/me
+    F-->>B: 302 to the provider + signed __Host-fs_login cookie<br/>(state, PKCE verifier, nonce, next, valid 10 min)
+    B->>P: authorize (state, PKCE challenge, nonce)
+    P-->>B: login page, then 302 to /auth/callback (code, state)
+    B->>F: GET /auth/callback + login cookie
+    Note over F: cookie signature, age and state must match
+    F->>P: token request (code, PKCE verifier, client secret)
+    P-->>F: ID token (+ access token)
+    Note over F: verify ID token: signature, issuer,<br/>audience, expiry, nonce
+    opt groups claim not in the ID token
+        F->>P: userinfo (access token), sub must match
+    end
+    Note over F: group policy: may log in? upload? admin?
+    F-->>B: 303 to next + __Host-fs_session cookie<br/>(new session, old one of this browser ends)
+```
+
+ Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET`. `PUBLIC_URL` and `OIDC_ISSUER` must be https (plain
+http only on `localhost`/loopback, for testing): fileshare refuses to start
+otherwise. If the provider uses an internal CA, set
 `OIDC_CA_FILE` to its PEM file.
 
 **Groups:** `OIDC_GROUPS_CLAIM` names the claim that carries a user's
@@ -340,11 +425,24 @@ sends group object IDs.
 **Security model:**
 
 - Sessions are stored on the server (`DATA_DIR/.users/sessions`, named by
-  the hash of the cookie value). The `HttpOnly`, `SameSite=Lax` cookie is
-  `__Host-` prefixed on https and never sent to the content host.
-- Login CSRF: the OAuth `state` is bound to the browser by a short-lived
-  cookie. The nonce and PKCE verifier stay on the server, and the ID token
-  is verified (signature, issuer, audience, expiry, nonce).
+  the hash of the cookie value) and end after `SESSION_TTL`, on logout, or
+  when the same browser logs in again. The `HttpOnly`, `SameSite=Lax`,
+  `Secure` cookie is `__Host-` prefixed, so it is never sent to the content
+  host, and a page there can't plant one with `Domain=`.
+- Login CSRF: the OAuth `state`, PKCE verifier and nonce travel in a
+  `__Host-` login cookie, HMAC-signed with a per-process key and valid for
+  10 minutes. The callback's `state` must match it. Nothing is kept on the
+  server per started login, so a flood of login starts can't lock others
+  out. A restart only cancels logins in progress.
+- The ID token is verified (signature, issuer, audience, expiry, nonce).
+  Signing keys are refetched when verification fails (key rotation).
+  Requests to the provider follow no redirects and, for an https issuer,
+  never use plain http.
+- If the groups come from userinfo and that request fails, the login fails
+  (502). It doesn't count as "no groups", so an outage can't revoke anyone.
+- Error pages show only the provider's error code, never text from the
+  callback URL. The main page and `/me` can't be framed by other sites,
+  and they aren't cached.
 - Cookie-authenticated requests that change something must carry the app's
   own `Origin`. The content host is usually same-site, so `SameSite` alone
   wouldn't stop an uploaded page from posting to the API.

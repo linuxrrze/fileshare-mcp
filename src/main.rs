@@ -228,8 +228,49 @@ impl Config {
                     .into(),
             );
         }
+        if let Some(o) = &self.oidc {
+            // Plain http would carry session cookies and access tokens in
+            // clear text, and cookies lose the `__Host-` protection.
+            if !self.public_url.starts_with("https://") && !loopback_url(&self.public_url) {
+                return Err(format!(
+                    "OIDC login needs an https PUBLIC_URL (is {}): sessions and \
+                     access tokens must not travel in clear text",
+                    self.public_url
+                ));
+            }
+            if !o.issuer.starts_with("https://") && !loopback_url(&o.issuer) {
+                return Err(format!(
+                    "OIDC_ISSUER must be an https URL (is {})",
+                    o.issuer
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// `http://localhost`, `http://127.x.x.x`, `http://[::1]` (with any port):
+/// local test setups, where http is fine.
+fn loopback_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        // `[addr]` or `[addr]:port`, nothing else after the bracket.
+        Some(v6) => match v6.split_once(']') {
+            Some((h, rest)) if rest.is_empty() || rest.starts_with(':') => h,
+            _ => return false,
+        },
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Placeholder value shipped in .env.sample: refuse to start with it, so a
