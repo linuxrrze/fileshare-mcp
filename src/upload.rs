@@ -49,8 +49,33 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
 }
 
+/// May this request upload? A logged-in user is decided by their groups;
+/// with `REQUIRE_LOGIN` nobody else may; otherwise `UPLOAD_TOKEN` applies.
 #[allow(clippy::result_large_err)] // only on the cold rejection path
-pub fn check_upload_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
+pub fn check_upload_auth(
+    cfg: &Config,
+    access: &Access,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if let Some(u) = &access.user {
+        return if u.roles.upload {
+            Ok(())
+        } else {
+            Err((
+                StatusCode::FORBIDDEN,
+                format!("{}\n", crate::access::NO_UPLOAD_MSG),
+            )
+                .into_response())
+        };
+    }
+    if cfg.require_login {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            format!("{}\n", crate::access::LOGIN_MSG),
+        )
+            .into_response());
+    }
     match &cfg.upload_token {
         None => Ok(()),
         Some(want) if bearer(headers).is_some_and(|t| ct_eq(t, want)) => Ok(()),
@@ -470,7 +495,7 @@ async fn upload_multipart(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if let Err(r) = check_upload_auth(&state.cfg, &headers) {
+    if let Err(r) = check_upload_auth(&state.cfg, &access, &headers) {
         return r;
     }
     let boundary = match multipart_boundary(&headers) {
@@ -486,6 +511,7 @@ async fn upload_multipart(
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
+    st.set_owner(access.owner());
     let fields = match receive_multipart(
         cfg,
         boundary,
@@ -533,7 +559,7 @@ async fn upload_put(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if let Err(r) = check_upload_auth(&state.cfg, &headers) {
+    if let Err(r) = check_upload_auth(&state.cfg, &access, &headers) {
         return r;
     }
     let Some(rel) = sanitize_path(&name) else {
@@ -557,6 +583,7 @@ async fn upload_put(
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
+    st.set_owner(access.owner());
     if let Err(e) = receive_raw(&state.cfg, body, &mut st, &rel).await {
         state.store.abort(st);
         return upload_error(e);
@@ -593,7 +620,13 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
     let cfg = &state.cfg;
     let conf = serde_json::json!({
         "uploadAllowed": access.write,
-        "tokenRequired": cfg.upload_token.is_some(),
+        // Logged-in users upload with their session, not the shared token.
+        "tokenRequired": cfg.upload_token.is_some() && access.user.is_none() && !cfg.require_login,
+        "login": state.oidc.is_some(),
+        "requireLogin": cfg.require_login,
+        "user": access.user.as_ref().map(|u| serde_json::json!({
+            "name": u.name, "upload": u.roles.upload, "admin": u.roles.admin,
+        })),
         "defaultExpiry": cfg.default_expiry.as_secs(),
         "maxExpiry": cfg.max_expiry.as_secs(),
         "maxUpload": cfg.max_upload,
@@ -601,7 +634,8 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         "persistToken": cfg.split_hosts() || cfg.content_sandbox,
         "version": env!("CARGO_PKG_VERSION"),
     });
-    Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string()))
+    // The user name comes from the identity provider: keep it inert.
+    Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string().replace('<', "\\u003c")))
 }
 
 #[cfg(test)]

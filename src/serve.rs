@@ -159,7 +159,7 @@ fn sandbox(h: &mut axum::http::HeaderMap) {
     );
 }
 
-fn esc(s: &str) -> String {
+pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

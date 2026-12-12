@@ -41,12 +41,17 @@ pub fn state_with(dir: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> Sha
         mcp_max_body: 1 << 20,
         sweep_interval: Duration::from_secs(60),
         drop_grace: Duration::from_secs(1800),
+        oidc: None,
+        require_login: false,
+        session_ttl: Duration::from_secs(3600),
+        pat_max_ttl: Duration::from_secs(86400 * 365),
     };
     tweak(&mut cfg);
-    AppState::new(cfg, Store::new(dir).unwrap())
+    cfg.check().unwrap();
+    AppState::new(cfg, Store::new(dir).unwrap()).unwrap()
 }
 
-async fn send(app: &Router, req: Request<Body>) -> Response {
+pub async fn send(app: &Router, req: Request<Body>) -> Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
@@ -488,6 +493,7 @@ async fn mcp_requires_api_key_when_set() {
                 "create_drop",
                 "create_share",
                 "delete_share",
+                "list_my_shares",
                 "list_share",
                 "read_file"
             ]

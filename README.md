@@ -275,6 +275,84 @@ anonymous instance can be filled up with repeated uploads that last up to
 `UPLOAD_TOKEN` or `WRITE_ALLOWED_NETS`, or rate-limit `/api/upload` and `/mcp` at the proxy, and keep
 `/data` on a filesystem whose filling up doesn't hurt other services.
 
+## Users and login (OIDC)
+
+Optional. With `OIDC_ISSUER` set, people log in through your identity
+provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
+
+- **Ownership:** shares and upload links created by a logged-in user belong
+  to them. That includes the share an upload link's recipient fills.
+- **My shares** (`/me`, linked from the main page): a sortable, filterable
+  list of your shares and open upload links. It shows the name, file count,
+  size, creation date, end of life (expiry), the link with copy and open
+  buttons, and whether an upload link is still receiving. Delete single
+  items, a selection, or everything of yours. Admins can switch to all
+  users' shares, including anonymous ones, and clean those up too.
+- **Personal access tokens** for scripts and agents, created and revoked on
+  `/me`. Send one as `Authorization: Bearer fsp_…` on the upload API, upload
+  links, `/api/me/*` and `/mcp`. What it creates belongs to you. A token is
+  shown once, stored only as a hash, has a lifetime (at most
+  `PAT_MAX_EXPIRY`), and can't create or revoke tokens itself.
+
+```sh
+curl -H "Authorization: Bearer fsp_…" -T report.pdf https://share.example.de/api/upload/report.pdf
+curl -H "Authorization: Bearer fsp_…" "https://share.example.de/api/me/shares?sort=expires"
+claude mcp add --transport http fileshare https://share.example.de/mcp --header "Authorization: Bearer fsp_…"
+```
+
+**Identity provider setup:** create a confidential OIDC client with the
+redirect URI `<PUBLIC_URL>/auth/callback`. The login uses the authorization
+code flow with PKCE. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET`. If the provider uses an internal CA, set
+`OIDC_CA_FILE` to its PEM file.
+
+**Groups:** `OIDC_GROUPS_CLAIM` names the claim that carries a user's
+groups. The default is `groups`; dots descend into objects, e.g.
+`realm_access.roles` for Keycloak realm roles. The claim is read from the
+ID token, or from the userinfo endpoint if the token doesn't have it. Some
+providers only send it when asked, so add the scope to `OIDC_SCOPES`
+(e.g. `profile email groups`). Group names are compared exactly. Entra ID
+sends group object IDs.
+
+| Setting | Empty means | Otherwise |
+| --- | --- | --- |
+| `OIDC_ALLOWED_GROUPS` | anyone the provider authenticates may log in | only members of these groups (or of the upload/admin groups) may log in |
+| `OIDC_UPLOAD_GROUPS` | every logged-in user may upload | only members may upload and create upload links; others can still log in, see and clean up their old shares |
+| `OIDC_ADMIN_GROUPS` | nobody is admin | members may list and delete everyone's shares (`/me` → "all users", `?all=1`) |
+
+**How it combines with the other access settings:**
+
+- A logged-in user who may upload can do so **from any network**, without
+  `UPLOAD_TOKEN`: logging in is how people outside `WRITE_ALLOWED_NETS` get
+  write access. Everyone else is handled as before (`WRITE_ALLOWED_NETS`,
+  `UPLOAD_TOKEN`).
+- `REQUIRE_LOGIN=true` turns anonymous uploads off: only logged-in users
+  and their tokens may upload or create upload links. Shares stay readable
+  by link for everyone, and upload links stay anonymous for their
+  recipients. With `MCP_API_KEY`, `/mcp` still connects, but only a
+  personal access token may create shares there.
+- Groups are taken at login. A token acts with its user's groups from their
+  latest login. When a login is refused because the user lost their groups,
+  their sessions end and their tokens stop working. A user removed from the
+  provider entirely keeps working tokens until those expire, so keep
+  `PAT_MAX_EXPIRY` moderate.
+
+**Security model:**
+
+- Sessions are stored on the server (`DATA_DIR/.users/sessions`, named by
+  the hash of the cookie value). The `HttpOnly`, `SameSite=Lax` cookie is
+  `__Host-` prefixed on https and never sent to the content host.
+- Login CSRF: the OAuth `state` is bound to the browser by a short-lived
+  cookie. The nonce and PKCE verifier stay on the server, and the ID token
+  is verified (signature, issuer, audience, expiry, nonce).
+- Cookie-authenticated requests that change something must carry the app's
+  own `Origin`. The content host is usually same-site, so `SameSite` alone
+  wouldn't stop an uploaded page from posting to the API.
+- `/mcp` accepts tokens only, never the session cookie.
+- OIDC requires `CONTENT_URL` on its own hostname or `CONTENT_SANDBOX=true`,
+  so uploaded pages never run on the app's origin. fileshare refuses to
+  start otherwise.
+
 ## Reverse proxy
 
 Route both hostnames to `fileshare:8080` (or `127.0.0.1:8080`). The proxy
@@ -393,6 +471,15 @@ All settings are environment variables; see `.env.sample`.
 | `CONTENT_SANDBOX` | `true` | Serves shares with a CSP sandbox (see "Two hostnames"). |
 | `SWEEP_INTERVAL` | `5m` | |
 | `DROP_GRACE` | `30m` | How long an upload link stays open for more files after its first upload. |
+| `OIDC_ISSUER` | empty (no login) | Enables login; see "Users and login". |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | – | The OIDC client. Redirect URI: `<PUBLIC_URL>/auth/callback`. |
+| `OIDC_SCOPES` | `profile email` | Requested besides `openid` (space or comma separated). |
+| `OIDC_GROUPS_CLAIM` | `groups` | Claim with the user's groups; dots descend (`realm_access.roles`). |
+| `OIDC_ALLOWED_GROUPS` / `OIDC_UPLOAD_GROUPS` / `OIDC_ADMIN_GROUPS` | empty | See "Users and login". |
+| `OIDC_CA_FILE` | empty | PEM file with extra CA certificates for the provider. |
+| `REQUIRE_LOGIN` | `false` | Uploads and upload links only for logged-in users / their tokens. |
+| `SESSION_TTL` | `12h` | Browser login lifetime. |
+| `PAT_MAX_EXPIRY` | `365d` | Longest lifetime of a personal access token. |
 | `UPLOAD_TOKEN` | empty (anonymous) | If set, uploads need `Authorization: Bearer …`. The web page then asks for it. |
 | `MCP_API_KEY` | empty (open) | If set, `/mcp` needs `Authorization: Bearer …` or `X-API-Key`. `.env.sample` ships the placeholder `CHANGE_ME`; fileshare refuses to start while any secret still contains it (in any letter case). |
 | `WRITE_ALLOWED_NETS` | empty (everyone) | CIDRs/addresses that may upload and delete; others are read-only. |
@@ -440,7 +527,7 @@ PUBLIC_URL=http://app.localhost:8080 CONTENT_URL=http://content.localhost:8080 \
 | File | Used by CI? | Purpose |
 | --- | --- | --- |
 | `Cargo.toml` / `Cargo.lock` | yes | Crate and pinned dependencies. `version` is the image tag. Run `cargo update` to pick up crate fixes, then commit the lock file. |
-| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `filedrop.rs` (upload links), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`, `assets/drop.html`. |
+| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `filedrop.rs` (upload links), `oidc.rs` (login), `users.rs` (sessions, tokens, group policy), `me.rs` (own shares and tokens), `oidc_tests.rs` (login end to end against a mock provider), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`, `assets/drop.html`, `assets/me.html`. |
 | `Dockerfile` | yes | `rust:alpine` runs `cargo test`, then `cargo auditable` builds a static musl binary, which goes onto `scratch`. The image holds only the binary, `/data` and the banner text (about 5 MB, 2 files). The binary prints the startup banner itself (`LABEL de.linux-ng.image-banner=builtin`) and is its own healthcheck client. |
 | `.fileshare-base-digest` | yes | Registry digest of the `rust:alpine` build image the last build used. With a scratch final stage, that's the only base. A new digest means a new toolchain and musl, which are linked into the binary. Updated automatically by CI. |
 | `.env.sample` | no | Runtime settings template. Real tokens go only in the local, gitignored `.env`. |

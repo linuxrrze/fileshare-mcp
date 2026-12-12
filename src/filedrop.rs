@@ -126,7 +126,11 @@ pub enum CreateError {
 }
 
 /// Create a drop (HTTP and MCP). Authorization is the caller's job.
-pub async fn create_drop(state: &Shared, p: &DropParams) -> Result<DropResponse, CreateError> {
+pub async fn create_drop(
+    state: &Shared,
+    p: &DropParams,
+    owner: Option<String>,
+) -> Result<DropResponse, CreateError> {
     let cfg = &state.cfg;
     let window = ttl(cfg, p.expires.as_deref()).map_err(CreateError::Bad)?;
     let keep = ttl(cfg, p.keep.as_deref())
@@ -151,7 +155,7 @@ pub async fn create_drop(state: &Shared, p: &DropParams) -> Result<DropResponse,
     let grace = cfg.drop_grace;
     let store = state.store.clone();
     let d = tokio::task::spawn_blocking(move || {
-        store.create_drop(window, keep, grace, max_size, max_files)
+        store.create_drop_owned(window, keep, grace, max_size, max_files, owner)
     })
     .await
     .map_err(|e| CreateError::Io(std::io::Error::other(e)))?
@@ -183,7 +187,7 @@ async fn create(
     Query(q): Query<CreateQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_upload_auth(&state.cfg, &headers) {
+    if let Err(r) = check_upload_auth(&state.cfg, &access, &headers) {
         return r;
     }
     let max_files = match q.params.max_files.as_deref().map(str::trim) {
@@ -201,7 +205,7 @@ async fn create(
         max_size: q.params.max_size,
         max_files,
     };
-    match create_drop(&state, &p).await {
+    match create_drop(&state, &p, access.owner()).await {
         Ok(r) => {
             tracing::info!(drop = %&r.upload_token[..6], token = %&r.token[..6], client = %access, "upload link created");
             if q.format.as_deref() == Some("text") {

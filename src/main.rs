@@ -6,9 +6,14 @@ mod filedrop;
 #[cfg(test)]
 mod http_tests;
 mod mcp;
+mod me;
+mod oidc;
+#[cfg(test)]
+mod oidc_tests;
 mod serve;
 mod store;
 mod upload;
+mod users;
 
 use std::{
     io::{Read, Write},
@@ -28,6 +33,7 @@ use axum::{
 
 use store::Store;
 
+#[derive(Clone)]
 pub struct Config {
     pub bind: SocketAddr,
     pub data_dir: String,
@@ -62,6 +68,13 @@ pub struct Config {
     pub sweep_interval: Duration,
     /// How long an upload link stays open after its first upload.
     pub drop_grace: Duration,
+    /// OIDC login; None = no user concept (anonymous/token uploads only).
+    pub oidc: Option<oidc::OidcConfig>,
+    /// Only logged-in users (session or personal access token) may upload.
+    pub require_login: bool,
+    pub session_ttl: Duration,
+    /// Longest lifetime of a personal access token.
+    pub pat_max_ttl: Duration,
 }
 
 impl Config {
@@ -154,7 +167,68 @@ impl Config {
             mcp_max_body: num("MCP_MAX_BODY", 32 << 20)? as usize,
             sweep_interval: dur("SWEEP_INTERVAL", "5m")?,
             drop_grace: dur("DROP_GRACE", "30m")?,
+            oidc: match var("OIDC_ISSUER") {
+                None => None,
+                Some(issuer) => {
+                    let list = |k: &str| -> Vec<String> {
+                        var(k)
+                            .map(|v| {
+                                v.split([',', ' '])
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let mut scopes = vec!["profile".to_string(), "email".to_string()];
+                    if let Some(extra) = var("OIDC_SCOPES") {
+                        scopes = extra
+                            .split([',', ' '])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != "openid")
+                            .map(str::to_string)
+                            .collect();
+                    }
+                    Some(oidc::OidcConfig {
+                        issuer: issuer.trim_end_matches('/').to_string(),
+                        client_id: var("OIDC_CLIENT_ID")
+                            .ok_or("OIDC_CLIENT_ID is required with OIDC_ISSUER")?,
+                        client_secret: secret(var("OIDC_CLIENT_SECRET"), "OIDC_CLIENT_SECRET")?,
+                        scopes,
+                        groups_claim: var("OIDC_GROUPS_CLAIM").unwrap_or_else(|| "groups".into()),
+                        policy: users::Policy {
+                            allowed: list("OIDC_ALLOWED_GROUPS"),
+                            upload: list("OIDC_UPLOAD_GROUPS"),
+                            admin: list("OIDC_ADMIN_GROUPS"),
+                        },
+                        ca_file: var("OIDC_CA_FILE"),
+                    })
+                }
+            },
+            require_login: match var("REQUIRE_LOGIN") {
+                None => false,
+                Some(v) => upload::parse_bool(&v)
+                    .ok_or_else(|| format!("REQUIRE_LOGIN={v}: expected true/false"))?,
+            },
+            session_ttl: dur("SESSION_TTL", "12h")?,
+            pat_max_ttl: dur("PAT_MAX_EXPIRY", "365d")?,
         })
+    }
+
+    /// Settings that are fine one by one but not together.
+    fn check(&self) -> Result<(), String> {
+        if self.require_login && self.oidc.is_none() {
+            return Err("REQUIRE_LOGIN needs OIDC_ISSUER (nobody could log in)".into());
+        }
+        if self.oidc.is_some() && !self.split_hosts() && !self.content_sandbox {
+            return Err(
+                "OIDC login needs CONTENT_URL on a separate hostname or CONTENT_SANDBOX=true: \
+                 otherwise uploaded pages run on the app's origin, logged in as their viewer"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -223,17 +297,26 @@ pub fn parse_size(s: &str) -> Option<u64> {
 pub struct AppState {
     pub cfg: Config,
     pub store: Store,
+    pub users: users::Users,
+    pub oidc: Option<oidc::Oidc>,
     /// One permit per upload being received/processed.
     pub upload_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
-    pub fn new(cfg: Config, store: Store) -> Shared {
-        Arc::new(AppState {
+    pub fn new(cfg: Config, store: Store) -> Result<Shared, String> {
+        let oidc = cfg
+            .oidc
+            .clone()
+            .map(|o| oidc::Oidc::new(o, &cfg.public_url))
+            .transpose()?;
+        Ok(Arc::new(AppState {
             upload_slots: Arc::new(tokio::sync::Semaphore::new(cfg.max_concurrent_uploads)),
+            users: users::Users::new(store.users_root()),
+            oidc,
             cfg,
             store,
-        })
+        }))
     }
 }
 
@@ -275,6 +358,8 @@ pub fn app(state: Shared) -> Router {
         .route("/healthz", get(|| async { "ok\n" }))
         .merge(upload::routes(state.clone()))
         .merge(filedrop::routes(state.clone()))
+        .merge(oidc::routes(state.clone()))
+        .merge(me::routes(state.clone()))
         .merge(serve::routes(state.clone()))
         .merge(mcp::routes(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), host_guard))
@@ -340,7 +425,7 @@ async fn main() {
         )
         .init();
 
-    let cfg = match Config::from_env() {
+    let cfg = match Config::from_env().and_then(|c| c.check().map(|()| c)) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("fileshare: configuration error: {e}");
@@ -408,7 +493,22 @@ async fn main() {
         cfg.content_url
     );
 
-    let state = AppState::new(cfg, store);
+    if let Some(o) = &cfg.oidc {
+        tracing::info!(
+            "OIDC login via {} (groups claim {:?}){}",
+            o.issuer,
+            o.groups_claim,
+            if cfg.require_login {
+                "; REQUIRE_LOGIN: uploads only for logged-in users"
+            } else {
+                ""
+            }
+        );
+    }
+    let state = AppState::new(cfg, store).unwrap_or_else(|e| {
+        eprintln!("fileshare: configuration error: {e}");
+        std::process::exit(2);
+    });
 
     // expiry sweeper
     {
@@ -418,10 +518,20 @@ async fn main() {
             loop {
                 tick.tick().await;
                 let store = st.store.clone();
-                if let Ok(n) = tokio::task::spawn_blocking(move || store.sweep()).await
-                    && n > 0
+                let users = st.users.clone();
+                if let Ok((n, u)) = tokio::task::spawn_blocking(move || {
+                    let n = store.sweep();
+                    store.sweep_index();
+                    (n, users.sweep())
+                })
+                .await
                 {
-                    tracing::info!("sweep: removed {n} expired share(s)");
+                    if n > 0 {
+                        tracing::info!("sweep: removed {n} expired share(s)");
+                    }
+                    if u > 0 {
+                        tracing::info!("sweep: removed {u} expired session(s)/token(s)");
+                    }
                 }
             }
         });

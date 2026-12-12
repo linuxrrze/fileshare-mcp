@@ -85,6 +85,14 @@ pub struct ReadFileArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListMineArgs {
+    #[schemars(description = "created (default), expires, size, files or name")]
+    pub sort: Option<String>,
+    #[schemars(description = "asc or desc")]
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DeleteArgs {
     #[schemars(description = "Share URL or token")]
     pub share: String,
@@ -130,9 +138,10 @@ fn internal(what: &str, e: impl std::fmt::Display) -> ErrorData {
 /// The access decision of the HTTP request carrying this tool call (set by
 /// `access::layer`); missing counts as read-only.
 fn access(parts: &Parts) -> Access {
-    parts.extensions.get::<Access>().copied().unwrap_or(Access {
+    parts.extensions.get::<Access>().cloned().unwrap_or(Access {
         client: None,
         write: false,
+        user: None,
     })
 }
 
@@ -143,6 +152,23 @@ fn require_write(parts: &Parts) -> Result<Access, ErrorData> {
     } else {
         tracing::debug!(client = %a, "mcp write refused: read-only client");
         Err(err(READ_ONLY_MSG))
+    }
+}
+
+/// May this call create shares or links? Logged-in (token) users by their
+/// groups; with REQUIRE_LOGIN nobody else; an open /mcp must not get around
+/// a protected upload API.
+fn require_upload(cfg: &crate::Config, a: &Access) -> Result<(), ErrorData> {
+    match &a.user {
+        Some(u) if u.roles.upload => Ok(()),
+        Some(_) => Err(err(crate::access::NO_UPLOAD_MSG)),
+        None if cfg.require_login => Err(err(
+            "login required: connect with a personal access token (Authorization: Bearer fsp_...)",
+        )),
+        None if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() => Err(err(
+            "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP uploads",
+        )),
+        None => Ok(()),
     }
 }
 
@@ -181,12 +207,7 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
     ) -> Result<CallToolResult, ErrorData> {
         let client = require_write(&parts)?;
         let cfg = &self.state.cfg;
-        if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() {
-            // Don't let an open /mcp bypass a protected upload API.
-            return Err(err(
-                "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP uploads",
-            ));
-        }
+        require_upload(cfg, &client)?;
         if args.files.is_empty() {
             return Err(err("files must not be empty"));
         }
@@ -210,8 +231,10 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
         }
         let store = self.state.store.clone();
         let (max, max_files) = (cfg.max_upload, cfg.max_files);
+        let owner = client.owner();
         let created = tokio::task::spawn_blocking(move || {
             let mut st = store.begin(max, max_files)?;
+            st.set_owner(owner);
             for (rel, data) in &decoded {
                 if let Err(e) = st.put_bytes(rel, data) {
                     store.abort(st);
@@ -245,18 +268,41 @@ and delete_token. Refused for clients outside the server's WRITE_ALLOWED_NETS."
         Parameters(args): Parameters<DropParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let client = require_write(&parts)?;
-        let cfg = &self.state.cfg;
-        if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() {
-            return Err(err(
-                "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP upload links",
-            ));
-        }
-        let r = create_drop(&self.state, &args).await.map_err(|e| match e {
-            CreateError::Bad(m) => err(m),
-            CreateError::Io(e) => internal("create_drop storage", e),
-        })?;
+        require_upload(&self.state.cfg, &client)?;
+        let r = create_drop(&self.state, &args, client.owner())
+            .await
+            .map_err(|e| match e {
+                CreateError::Bad(m) => err(m),
+                CreateError::Io(e) => internal("create_drop storage", e),
+            })?;
         tracing::info!(drop = %&r.upload_token[..6], token = %&r.token[..6], client = %client, "upload link created via MCP");
         Ok(json_result(serde_json::to_value(&r).unwrap_or_default()))
+    }
+
+    #[tool(
+        description = "List the shares and open upload links of the user whose personal access \
+token this connection uses: name, URL, file count, size, created and expires_at (end of life). \
+`sort`: created (default), expires, size, files or name; `order`: asc or desc."
+    )]
+    async fn list_my_shares(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListMineArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let a = access(&parts);
+        let u = a.user.as_ref().ok_or_else(|| {
+            err("needs a personal access token (Authorization: Bearer fsp_...) to know whose shares to list")
+        })?;
+        let v = crate::me::owned_items(
+            &self.state,
+            u,
+            false,
+            args.sort.as_deref(),
+            args.order.as_deref(),
+        )
+        .await
+        .map_err(|e| internal("list_my_shares", e))?;
+        Ok(json_result(serde_json::to_value(&v).unwrap_or_default()))
     }
 
     #[tool(description = "List the files of a share (path, size, mime type, URL) and its expiry.")]
@@ -379,7 +425,13 @@ impl ServerHandler for FileShareMcp {
 /// Optional API key (`Authorization: Bearer` or `X-API-Key`), same
 /// convention as the repo's mcp-gateway.
 async fn mcp_auth(State(st): State<Shared>, req: Request, next: Next) -> Response {
-    if let Some(want) = &st.cfg.mcp_api_key {
+    // A valid personal access token (checked by the access layer) is as
+    // good as the API key.
+    let has_user = req
+        .extensions()
+        .get::<Access>()
+        .is_some_and(|a| a.user.is_some());
+    if let Some(want) = st.cfg.mcp_api_key.as_ref().filter(|_| !has_user) {
         let h = req.headers();
         let got = bearer(h).or_else(|| h.get("x-api-key").and_then(|v| v.to_str().ok()));
         if !got.is_some_and(|g| ct_eq(g, want)) {
