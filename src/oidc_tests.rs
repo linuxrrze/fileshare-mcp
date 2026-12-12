@@ -960,6 +960,66 @@ async fn require_login_and_mcp_with_token() {
             let list: Value =
                 serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
             assert_eq!(list[0]["name"], "m.txt");
+
+            // Files from disk: prepare_upload, then plain curl without any
+            // credentials -- the share still belongs to the token's user.
+            let (_, v) = rpc(
+                &t.app,
+                with_sid(call(
+                    auth.clone(),
+                    4,
+                    "tools/call",
+                    json!({"name": "prepare_upload", "arguments": {"expires": "2h"}}),
+                )),
+            )
+            .await;
+            let prep: Value =
+                serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let url = prep["upload_url"].as_str().unwrap();
+            assert!(
+                prep["how_to_upload"]["one_file"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("-T <file> {url}/"))
+            );
+            let path = url.strip_prefix(ORIGIN).unwrap();
+            let r = send(
+                &t.app,
+                Request::put(format!("{path}/disk.bin"))
+                    .header(header::HOST, APP)
+                    .body(Body::from("bytes from disk"))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::CREATED);
+            let (_, v) = rpc(
+                &t.app,
+                with_sid(call(
+                    auth.clone(),
+                    5,
+                    "tools/call",
+                    json!({"name": "list_my_shares", "arguments": {"sort": "name"}}),
+                )),
+            )
+            .await;
+            let list: Value =
+                serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let names: Vec<&str> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["name"].as_str().unwrap_or(""))
+                .collect();
+            assert!(names.contains(&"disk.bin"), "{list}");
+            let r = send(
+                &t.app,
+                Request::get(format!("/s/{}/disk.bin", prep["token"].as_str().unwrap()))
+                    .header(header::HOST, APP)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert!(r.status().is_success() || r.status().is_redirection());
         }
     }
     // a session cookie alone does not open /mcp

@@ -495,6 +495,7 @@ async fn mcp_requires_api_key_when_set() {
                 "delete_share",
                 "list_my_shares",
                 "list_share",
+                "prepare_upload",
                 "read_file"
             ]
         );

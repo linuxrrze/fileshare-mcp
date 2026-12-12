@@ -15,8 +15,9 @@ endpoint for agents. Image: `ghcr.io/linuxrrze/fileshare-mcp`, built by
 - **HTML renders in the browser, and relative links work.** Upload a folder
   or a `.zip` with `index.html` + `img/logo.png`, and the share URL opens the
   page with its images. A single top-level folder in the zip is stripped.
-- **MCP** (`/mcp`, streamable HTTP): `create_share`, `list_share`,
-  `read_file`, `delete_share`.
+- **MCP** (`/mcp`, streamable HTTP): `create_share`, `prepare_upload`,
+  `list_share`, `read_file`, `delete_share`, `create_drop`,
+  `list_my_shares`.
 
 Why not an existing tool: MicroBin's IDs come from a counter (guessable),
 PsiTransfer always sends files as downloads, Firefox-Send forks are
@@ -225,7 +226,9 @@ claude mcp add --transport http fileshare http://fileshare:8080/mcp
 | `list_share {share}` | Lists the files (path, size, mime, URL) and the expiry. |
 | `read_file {url, path?}` | Returns text as text, images as image content, and anything else as a base64 resource. Capped by `MCP_MAX_READ`. |
 | `delete_share {share, delete_token}` | Deletes the share immediately. |
+| `prepare_upload {expires?}` | For files on disk: returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>/`). The bytes never pass through the model, the shell needs no credentials, and the share belongs to the connection's user. The first file must arrive within 15 minutes; more can follow for `DROP_GRACE`. |
 | `create_drop {expires?, keep?, max_size?, max_files?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
+| `list_my_shares {sort?, order?}` | With a personal access token: your shares and open upload links (URL, expiry, size, files). |
 
 MCP shares are temporary like every other share, never permanent download
 links: after `expires_at` the URL returns 404 and the files are deleted. The
@@ -233,15 +236,21 @@ server's MCP instructions say so ("Temporary file sharing … returns an
 unguessable URL that expires"). When an agent hands a link on, it should
 mention the expiry.
 
-Everything sent through MCP passes through the model's context. For big or
-binary files, have the agent use curl instead. A snippet for
-`~/.claude/CLAUDE.md`:
+Everything sent through `create_share` passes through the model's context.
+For big or binary files on disk the server's MCP instructions point agents
+to `prepare_upload`: the agent gets a short-lived upload URL and sends the
+bytes with curl. With a personal access token on the connection, the share
+belongs to you and shows up on `/me`. A direct
+`curl -T <file> …/api/upload/<name>` from the agent's shell carries no
+credentials, so on an allowed network it creates an *anonymous* share that
+isn't in your list. If your `~/.claude/CLAUDE.md` tells agents to do that,
+replace it, e.g.:
 
 ```markdown
 ## Sharing files
-To share a file, run `curl -sS -T <file> https://share.example.de/api/upload/<name>?expires=24h`;
-it prints the URL. For an HTML page with assets, zip the folder and upload the .zip.
-Small text/HTML can also go through the `fileshare` MCP tools.
+Share files with the `fileshare` MCP tools: small text/HTML with `create_share`,
+files on disk with `prepare_upload` (run the curl command it returns). Tell me
+the share URL and when it expires.
 ```
 
 If `UPLOAD_TOKEN` is set and `MCP_API_KEY` isn't, `create_share` and `create_drop` refuse to
