@@ -36,7 +36,10 @@ pub fn routes(state: Shared) -> Router {
         .route("/me", get(page))
         .route("/api/me", get(whoami))
         .route("/api/me/shares", get(list))
-        .route("/api/me/shares/{token}", delete(delete_share))
+        .route(
+            "/api/me/shares/{token}",
+            delete(delete_share).patch(describe_share),
+        )
         .route("/api/me/links/{token}", delete(close_link))
         .route("/api/me/delete", post(bulk_delete))
         .route("/api/me/tokens", get(list_tokens).post(create_token))
@@ -117,8 +120,12 @@ pub struct Item {
     pub token: String,
     /// Share URL, or the upload URL of an unused link.
     pub url: String,
-    /// A short label: the single file, `index.html`'s share, or N files.
+    /// A short label from the files: the single file, `index.html`'s
+    /// share, or N files. Shown when there is no description.
     pub name: String,
+    /// The uploader's description, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub created: u64,
     /// End of life: when the share is deleted / the link closes.
     pub expires_at: u64,
@@ -174,6 +181,7 @@ pub fn items(
                 token: t.clone(),
                 url: format!("{}/d/{t}", cfg.public_url),
                 name: "Upload link (no files yet)".into(),
+                description: d.description.clone(),
                 created: d.created,
                 expires_at: d.closes_at(),
                 expires: rfc3339(d.closes_at()),
@@ -189,6 +197,7 @@ pub fn items(
             kind: "share",
             url: cfg.share_url(&t),
             name: share_name(&m),
+            description: m.description.clone(),
             created: m.created,
             expires_at: m.expires_at,
             expires: rfc3339(m.expires_at),
@@ -200,6 +209,13 @@ pub fn items(
         });
     }
     out
+}
+
+impl Item {
+    /// What the list shows: the description, else the name from the files.
+    pub fn label(&self) -> &str {
+        self.description.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -216,7 +232,7 @@ pub fn sort_items(v: &mut [Item], sort: Option<&str>, order: Option<&str>) {
         "expires" => a.expires_at.cmp(&b.expires_at),
         "size" => a.size.cmp(&b.size),
         "files" => a.files.cmp(&b.files),
-        "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        "name" => a.label().to_lowercase().cmp(&b.label().to_lowercase()),
         _ => a.created.cmp(&b.created),
     });
     let desc = match order {
@@ -317,6 +333,44 @@ async fn delete_share(
         tracing::info!(uid = %&u.uid[..8], token = %&token[..6], "share deleted by owner");
     }
     delete_reply(r, "deleted")
+}
+
+#[derive(Deserialize)]
+struct Describe {
+    /// Empty or null removes the description.
+    description: Option<String>,
+}
+
+/// `PATCH /api/me/shares/<token>` `{"description": "..."}`: name a share
+/// (its owner, or an admin).
+async fn describe_share(
+    State(st): State<Shared>,
+    Extension(access): Extension<Access>,
+    Path(token): Path<String>,
+    Json(d): Json<Describe>,
+) -> Response {
+    let u = match user(&access) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let store = st.store.clone();
+    let actor_uid = u.uid.clone();
+    let admin = u.roles.admin;
+    let res = tokio::task::spawn_blocking(move || {
+        let actor = if admin {
+            Actor::Admin
+        } else {
+            Actor::User(&actor_uid)
+        };
+        store.set_description_as(&token, actor, d.description.as_deref())
+    })
+    .await;
+    match res {
+        Ok(Ok(description)) => {
+            Json(serde_json::json!({ "description": description })).into_response()
+        }
+        _ => (StatusCode::NOT_FOUND, "not found\n").into_response(),
+    }
 }
 
 async fn close_link(

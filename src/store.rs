@@ -58,6 +58,26 @@ pub struct Meta {
     /// User id of the logged-in user who created the share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// What the share is, in the uploader's words (see [`clean_description`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Longest description kept, in characters.
+pub const MAX_DESCRIPTION: usize = 200;
+
+/// A description as stored: one line (control characters become spaces,
+/// runs of whitespace collapse), trimmed, at most [`MAX_DESCRIPTION`]
+/// characters; empty means none.
+pub fn clean_description(s: Option<&str>) -> Option<String> {
+    let one_line: String = s?
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let d: String = one_line.chars().take(MAX_DESCRIPTION).collect();
+    let d = d.trim_end().to_string();
+    (!d.is_empty()).then_some(d)
 }
 
 impl Meta {
@@ -76,6 +96,7 @@ pub struct Created {
     pub delete_token: String,
     pub expires_at: u64,
     pub files: Vec<FileEntry>,
+    pub description: Option<String>,
 }
 
 /// An upload link (drop): anonymous uploads into a share that exists once
@@ -103,6 +124,9 @@ pub struct DropMeta {
     /// User id of the logged-in user who created the link (owns its share).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// Description, passed on to the share the link fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl DropMeta {
@@ -259,6 +283,7 @@ pub struct Staging {
     existing: BTreeSet<String>,
     /// User id the share will belong to.
     owner: Option<String>,
+    description: Option<String>,
 }
 
 impl Staging {
@@ -273,6 +298,10 @@ impl Staging {
     }
     pub fn set_owner(&mut self, uid: Option<String>) {
         self.owner = uid;
+    }
+    /// Cleaned with [`clean_description`].
+    pub fn set_description(&mut self, d: Option<&str>) {
+        self.description = clean_description(d);
     }
     pub fn max_files(&self) -> usize {
         self.max_files
@@ -473,6 +502,9 @@ pub enum DeleteError {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// Serialises read-modify-write of a share's meta.json (more files via
+    /// an upload link, description changes).
+    meta_lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Store {
@@ -486,7 +518,10 @@ impl Store {
         let res = fs::create_dir(&probe).and_then(|()| fs::write(probe.join("w"), b""));
         let _ = fs::remove_dir_all(&probe);
         res?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            meta_lock: Default::default(),
+        })
     }
 
     pub fn begin(&self, max_total: u64, max_files: usize) -> io::Result<Staging> {
@@ -502,6 +537,7 @@ impl Store {
             max_files,
             existing: BTreeSet::new(),
             owner: None,
+            description: None,
         })
     }
 
@@ -544,6 +580,7 @@ impl Store {
             delete_token_hash,
             files: files.clone(),
             owner: st.owner.clone(),
+            description: st.description.clone(),
         };
         let write = (|| -> io::Result<()> {
             fs::write(st.dir.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
@@ -564,6 +601,7 @@ impl Store {
             delete_token: String::new(),
             expires_at: meta.expires_at,
             files,
+            description: meta.description,
         })
     }
 
@@ -614,11 +652,12 @@ impl Store {
         max_size: u64,
         max_files: usize,
     ) -> io::Result<DropCreated> {
-        self.create_drop_owned(window, keep, grace, max_size, max_files, None)
+        self.create_drop_owned(window, keep, grace, max_size, max_files, None, None)
     }
 
     /// [`Store::create_drop`] for a logged-in user, who then owns the link
-    /// and its share.
+    /// and its share, with a description for both.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_drop_owned(
         &self,
         window: Duration,
@@ -627,6 +666,7 @@ impl Store {
         max_size: u64,
         max_files: usize,
         owner: Option<String>,
+        description: Option<&str>,
     ) -> io::Result<DropCreated> {
         let upload_token = random_token();
         let delete_token = random_token();
@@ -642,6 +682,7 @@ impl Store {
             share_token: random_token(),
             delete_token_hash: hash_hex(&delete_token),
             owner,
+            description: clean_description(description),
         };
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -758,6 +799,7 @@ impl Store {
             max_files: c.meta.max_files,
             existing: old.into_iter().map(|f| f.path).collect(),
             owner: c.meta.owner.clone(),
+            description: c.meta.description.clone(),
         })
     }
 
@@ -821,6 +863,7 @@ impl Store {
         }
         let share = self.root.join(&st.token);
         let res = (|| -> io::Result<()> {
+            let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut meta = self
                 .read_meta(&st.token)
                 .ok_or_else(|| io::Error::other("drop share has no metadata"))?;
@@ -1083,6 +1126,33 @@ impl Store {
     /// Close an upload link as its owner (or an admin). Files already
     /// uploaded stay. A link with an upload running can't be closed (`Busy`
     /// would be racy to honour): that is reported as not found.
+    /// Change a live share's description (its owner, or an admin). Unknown,
+    /// expired and other users' shares are all `NotFound`.
+    pub fn set_description_as(
+        &self,
+        token: &str,
+        actor: Actor,
+        description: Option<&str>,
+    ) -> Result<Option<String>, DeleteError> {
+        let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut meta = self.load(token).ok_or(DeleteError::NotFound)?;
+        if !actor.may(meta.owner.as_deref()) {
+            return Err(DeleteError::NotFound);
+        }
+        meta.description = clean_description(description);
+        let dir = self.root.join(token);
+        let tmp = dir.join("meta.json.tmp");
+        serde_json::to_vec_pretty(&meta)
+            .map_err(io::Error::from)
+            .and_then(|j| fs::write(&tmp, j))
+            .and_then(|()| fs::rename(&tmp, dir.join("meta.json")))
+            .map_err(|e| {
+                tracing::error!("cannot update share description: {e}");
+                DeleteError::NotFound
+            })?;
+        Ok(meta.description)
+    }
+
     pub fn cancel_drop_as(&self, token: &str, actor: Actor) -> Result<(), DeleteError> {
         let meta = self.drop_info(token).ok_or(DeleteError::NotFound)?;
         if !actor.may(meta.owner.as_deref()) {
@@ -1130,6 +1200,21 @@ fn path_exists(p: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn descriptions_are_cleaned() {
+        use super::clean_description as c;
+        assert_eq!(c(None), None);
+        assert_eq!(c(Some(" \n\t ")), None);
+        assert_eq!(c(Some(" a\r\nb\u{0}  c ")).as_deref(), Some("a b c"));
+        assert_eq!(
+            c(Some("ä".repeat(250).as_str())).unwrap().chars().count(),
+            200
+        );
+        // cut at the limit: no trailing space left over
+        let s = format!("{} b", "a".repeat(199));
+        assert_eq!(c(Some(&s)).unwrap(), "a".repeat(199));
+    }
+
     use super::*;
 
     #[test]

@@ -40,6 +40,7 @@ progress{width:100%;margin-top:14px;display:none}
 #userbar button{padding:4px 10px;font-weight:500}
 h2{font-size:17px;margin:0 0 4px}
 input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;width:7em}
+input.desc{flex:1;min-width:12em;width:auto}
 #reqResult{display:none;margin-top:16px}
 #reqResult input{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 </style>
@@ -57,6 +58,10 @@ input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px so
   <input id="files" type="file" multiple hidden>
   <input id="folder" type="file" webkitdirectory hidden>
   <ul id="list"></ul>
+  <div class="row">
+    <label for="desc">Description</label>
+    <input id="desc" class="desc" type="text" maxlength="200" placeholder="optional, e.g. Q3 report draft">
+  </div>
   <div class="row">
     <label for="expires">Expires after</label>
     <select id="expires"></select>
@@ -79,6 +84,10 @@ input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px so
 <div class="card" id="reqCard">
   <h2>Request files</h2>
   <p class="small" style="margin:0">Create an upload link and send it to someone. They can upload without an account; the files show up behind a link only you get.</p>
+  <div class="row">
+    <label for="reqDesc">Description</label>
+    <input id="reqDesc" class="desc" type="text" maxlength="200" placeholder="optional, e.g. Tax documents 2026">
+  </div>
   <div class="row">
     <label for="reqExpires">Link works for</label>
     <select id="reqExpires"></select>
@@ -200,6 +209,7 @@ function msg(text, cls) { $('msg').textContent = text; $('msg').className = 'msg
 $('go').onclick = () => {
   const fd = new FormData();
   fd.append('expires', $('expires').value);
+  if ($('desc').value.trim()) fd.append('description', $('desc').value.trim());
   for (const p of picked) fd.append('file', p.file, p.path);
   const xhr = new XMLHttpRequest();
   xhr.open('POST', 'api/upload');
@@ -217,7 +227,7 @@ $('go').onclick = () => {
       $('url').value = last.url; $('open').href = last.url;
       $('expiry').textContent = `Expires ${new Date(last.expires_at_unix*1000).toLocaleString()}. Anyone with the link can open it.`;
       $('result').style.display = 'block'; msg('Uploaded.', 'ok');
-      picked = []; render();
+      picked = []; $('desc').value = ''; render();
     } else { msg(`Upload failed (${xhr.status}): ${xhr.responseText.trim()}`, 'err'); $('go').disabled = false; }
   };
   xhr.onerror = () => { $('prog').style.display='none'; msg('Upload failed: network error', 'err'); $('go').disabled = false; };
@@ -236,6 +246,7 @@ $('reqGo').onclick = async () => {
   const q = new URLSearchParams();
   q.set('expires', $('reqExpires').value);
   q.set('keep', $('reqKeep').value);
+  if ($('reqDesc').value.trim()) q.set('description', $('reqDesc').value.trim());
   if ($('reqSize').value.trim()) q.set('max_size', $('reqSize').value.trim());
   if ($('reqFiles').value.trim()) q.set('max_files', $('reqFiles').value.trim());
   $('reqGo').disabled = true; reqMsg('Creating…');

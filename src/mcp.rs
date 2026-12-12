@@ -54,6 +54,11 @@ pub struct PrepareUploadArgs {
         description = "How long the share is kept after the upload, like `24h`, `7d` (default: server default, capped at server maximum)"
     )]
     pub expires: Option<String>,
+    #[schemars(
+        description = "Short description of the share (what it is, e.g. `Q3 report draft`), shown in the user's share list instead of a file name; max 200 characters. Recommended."
+    )]
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -78,6 +83,11 @@ pub struct CreateShareArgs {
         description = "Lifetime like `30m`, `24h`, `7d` (default: server default, capped at server maximum); the share and its URL are gone afterwards"
     )]
     pub expires: Option<String>,
+    #[schemars(
+        description = "Short description of the share (what it is, e.g. `Q3 report draft`), shown in the user's share list instead of a file name; max 200 characters. Recommended."
+    )]
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -244,9 +254,11 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
         let store = self.state.store.clone();
         let (max, max_files) = (cfg.max_upload, cfg.max_files);
         let owner = client.owner();
+        let description = args.description.clone();
         let created = tokio::task::spawn_blocking(move || {
             let mut st = store.begin(max, max_files)?;
             st.set_owner(owner);
+            st.set_description(description.as_deref());
             for (rel, data) in &decoded {
                 if let Err(e) = st.put_bytes(rel, data) {
                     store.abort(st);
@@ -312,6 +324,7 @@ when it expires; keep delete_token."
             keep: args.expires,
             max_size: None,
             max_files: None,
+            description: args.description,
         };
         let r = create_drop(&self.state, &p, client.owner())
             .await
@@ -379,6 +392,7 @@ token this connection uses: name, URL, file count, size, created and expires_at 
             .collect();
         Ok(json_result(serde_json::json!({
             "share_url": cfg.share_url(&token),
+            "description": meta.description,
             "expires_at": humantime::format_rfc3339_seconds(std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.expires_at)).to_string(),
             "files": files,
         })))

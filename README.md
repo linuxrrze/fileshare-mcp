@@ -130,9 +130,12 @@ files from someone else, use **Request files** (see [Upload links](#upload-links
 # one file -> prints the URL (delete token in the X-Delete-Token response header)
 curl -T report.pdf https://share.example.de/api/upload/report.pdf
 curl -T report.pdf "https://share.example.de/api/upload/report.pdf?expires=7d"
+# with a description (shown on /me instead of the file name)
+curl -T report.pdf --url-query "description=Q3 report draft" https://share.example.de/api/upload/report.pdf
 
 # multipart, several files / relative paths, JSON reply
 curl -F file=@index.html -F "file=@logo.png;filename=img/logo.png" -F expires=24h \
+     -F "description=Landing page draft" \
      https://share.example.de/api/upload
 
 # a whole HTML site: zip it, upload, open the printed share URL
@@ -145,15 +148,22 @@ curl -X DELETE -H "X-Delete-Token: <delete token>" https://share.example.de/api/
 
 | Endpoint | Notes |
 | --- | --- |
-| `POST /api/upload` | multipart. `file` (repeatable; the filename may contain `dir/x.png`), `expires`, `unpack`. Replies with JSON (`url`, `share_url`, `token`, `expires_at`, `delete_url`, `delete_token`, `files`); `?format=text` gives just the URL. |
-| `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header. Replies with the URL; `?format=json` gives the JSON. |
+| `POST /api/upload` | multipart. `file` (repeatable; the filename may contain `dir/x.png`), `expires`, `unpack`, `description`. Replies with JSON (`url`, `share_url`, `token`, `expires_at`, `delete_url`, `delete_token`, `files`); `?format=text` gives just the URL. |
+| `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header; `?description=` or `X-Description:` header (UTF-8). Replies with the URL; `?format=json` gives the JSON. |
 | `DELETE /api/share/<token>` | Header `X-Delete-Token`. |
-| `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`. Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
+| `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`, `description` (passed on to the share it fills). Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
 | `DELETE /api/drop/<upload token>` | Closes the link; files already uploaded stay. Header `X-Delete-Token`. |
 | `GET /d/<upload token>` | Upload page for the recipient. |
 | `POST /d/<upload token>` / `PUT /d/<upload token>/<name>` | Anonymous upload: multipart `file` (repeatable), or a raw body. Replies with what was received and `closes_at`. |
 | `GET /s/<token>/[path]` | Served inline, with the content type from the extension. `index.html` is served for directory URLs. Only the share root lists its files when it has no `index.html`; a subdirectory without one returns 404 ("not found (or expired)", the same answer as for an unknown or expired share). `?download=1` forces a download. |
 | `GET /healthz` | Liveness. |
+
+**Descriptions** name a share in your list on `/me` (otherwise the file
+name is shown, which says little for `index.html`). They are optional, kept
+to one line of at most 200 characters, and can be changed later on `/me` or
+with `PATCH /api/me/shares/<token>`. Anyone who has the share link can read
+the description too (MCP `list_share`); the recipient of an upload link
+doesn't see it.
 
 ### Upload links (receiving files)
 To get files *from* someone, create an upload link and send it to them. On
@@ -222,12 +232,12 @@ claude mcp add --transport http fileshare http://fileshare:8080/mcp
 ```
 | Tool | Does |
 | --- | --- |
-| `create_share {files:[{path, text \| base64}], expires?}` | Creates a share and returns `url`, `share_url`, `delete_token` and `expires_at`. The link is temporary: it stops working at `expires_at` (default `DEFAULT_EXPIRY`, at most `MAX_EXPIRY`). |
+| `create_share {files:[{path, text \| base64}], expires?, description?}` | Creates a share and returns `url`, `share_url`, `delete_token` and `expires_at`. The link is temporary: it stops working at `expires_at` (default `DEFAULT_EXPIRY`, at most `MAX_EXPIRY`). |
 | `list_share {share}` | Lists the files (path, size, mime, URL) and the expiry. |
 | `read_file {url, path?}` | Returns text as text, images as image content, and anything else as a base64 resource. Capped by `MCP_MAX_READ`. |
 | `delete_share {share, delete_token}` | Deletes the share immediately. |
-| `prepare_upload {expires?}` | For files on disk: returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>/`). The bytes never pass through the model, the shell needs no credentials, and the share belongs to the connection's user. The first file must arrive within 15 minutes; more can follow for `DROP_GRACE`. |
-| `create_drop {expires?, keep?, max_size?, max_files?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
+| `prepare_upload {expires?, description?}` | For files on disk: returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>/`). The bytes never pass through the model, the shell needs no credentials, and the share belongs to the connection's user. The first file must arrive within 15 minutes; more can follow for `DROP_GRACE`. |
+| `create_drop {expires?, keep?, max_size?, max_files?, description?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
 | `list_my_shares {sort?, order?}` | With a personal access token: your shares and open upload links (URL, expiry, size, files). |
 
 MCP shares are temporary like every other share, never permanent download
@@ -351,9 +361,10 @@ provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
 - **Ownership:** shares and upload links created by a logged-in user belong
   to them. That includes the share an upload link's recipient fills.
 - **My shares** (`/me`, linked from the main page): a sortable, filterable
-  list of your shares and open upload links. It shows the name, file count,
-  size, creation date, end of life (expiry), the link with copy and open
-  buttons, and whether an upload link is still receiving. Delete single
+  list of your shares and open upload links. It shows the description (or,
+  without one, the file name), file count, size, creation date, end of life
+  (expiry), the link with copy and open buttons, and whether an upload link
+  is still receiving. "edit" changes a share's description. Delete single
   items, a selection, or everything of yours. Admins can switch to all
   users' shares, including anonymous ones, and clean those up too.
 - **Personal access tokens** for scripts and agents, created and revoked on
@@ -365,6 +376,8 @@ provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
 ```sh
 curl -H "Authorization: Bearer fsp_…" -T report.pdf https://share.example.de/api/upload/report.pdf
 curl -H "Authorization: Bearer fsp_…" "https://share.example.de/api/me/shares?sort=expires"
+curl -H "Authorization: Bearer fsp_…" -X PATCH -H "Content-Type: application/json" \
+     -d '{"description": "Website v2"}' https://share.example.de/api/me/shares/<token>
 claude mcp add --transport http fileshare https://share.example.de/mcp --header "Authorization: Bearer fsp_…"
 ```
 

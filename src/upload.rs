@@ -120,6 +120,8 @@ pub struct UploadResponse {
     pub expires_at_unix: u64,
     pub delete_url: String,
     pub delete_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub files: Vec<FileOut>,
 }
 
@@ -140,6 +142,7 @@ pub fn build_response(cfg: &Config, c: &Created) -> UploadResponse {
         expires_at_unix: c.expires_at,
         delete_url: format!("{}/api/share/{}", cfg.public_url, c.token),
         delete_token: c.delete_token.clone(),
+        description: c.description.clone(),
         files: c
             .files
             .iter()
@@ -353,6 +356,17 @@ pub struct UploadQuery {
     expires: Option<String>,
     unpack: Option<String>,
     format: Option<String>,
+    description: Option<String>,
+}
+
+/// `description` from the query, else the `X-Description` header (UTF-8).
+fn description_of(q: &UploadQuery, headers: &HeaderMap) -> Option<String> {
+    q.description.clone().or_else(|| {
+        headers
+            .get("x-description")
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+            .map(str::to_string)
+    })
 }
 
 fn respond(cfg: &Config, c: &Created, text: bool) -> Response {
@@ -393,6 +407,7 @@ pub fn multipart_boundary(headers: &HeaderMap) -> Result<String, Response> {
 pub struct Fields {
     pub expires: Option<String>,
     pub unpack: Option<bool>,
+    pub description: Option<String>,
 }
 
 /// Stream a multipart body's `file` parts into `st` (whose quota caps the
@@ -440,6 +455,9 @@ pub async fn receive_multipart(
         match field.name().unwrap_or("") {
             "expires" => fields.expires = Some(field.text().await.map_err(multipart_error)?),
             "unpack" => fields.unpack = parse_bool(&field.text().await.map_err(multipart_error)?),
+            "description" => {
+                fields.description = Some(field.text().await.map_err(multipart_error)?)
+            }
             "file" | "files" | "file[]" => {
                 let raw = field.file_name().unwrap_or("").to_string();
                 let rel = sanitize_path(&raw)
@@ -486,7 +504,7 @@ pub async fn receive_raw(
 }
 
 /// `POST /api/upload` (multipart): `file` (repeatable; filename may carry a
-/// relative path), optional `expires`, `unpack`. JSON reply, `?format=text`
+/// relative path), optional `expires`, `unpack`, `description`. JSON reply, `?format=text`
 /// for just the URL.
 async fn upload_multipart(
     State(state): State<Shared>,
@@ -533,6 +551,12 @@ async fn upload_multipart(
     let unpack = fields
         .unpack
         .or_else(|| q.unpack.as_deref().and_then(parse_bool));
+    st.set_description(
+        fields
+            .description
+            .or_else(|| description_of(&q, &headers))
+            .as_deref(),
+    );
     let ttl = match ttl(&state.cfg, expires.as_deref()) {
         Ok(t) => t,
         Err(m) => {
@@ -584,6 +608,7 @@ async fn upload_put(
         Err(e) => return upload_error(e.into()),
     };
     st.set_owner(access.owner());
+    st.set_description(description_of(&q, &headers).as_deref());
     if let Err(e) = receive_raw(&state.cfg, body, &mut st, &rel).await {
         state.store.abort(st);
         return upload_error(e);

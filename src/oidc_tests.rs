@@ -532,6 +532,123 @@ async fn login_hardening() {
 }
 
 #[tokio::test]
+async fn descriptions_in_my_list() {
+    let t = setup(|_| {}).await;
+    let ann = login(&t, &who("ann", &["writers"])).await.unwrap();
+    let bob = login(&t, &who("bob", &["writers"])).await.unwrap();
+    let ops = login(&t, &who("ops", &["ops"])).await.unwrap();
+    let upload = |name: &str, desc: Option<&str>| {
+        let q = desc
+            .map(|d| format!("&description={}", d.replace(' ', "%20")))
+            .unwrap_or_default();
+        let mut r = req(
+            "PUT",
+            &format!("/api/upload/{name}?format=json{q}"),
+            Some(&ann),
+            None,
+        );
+        *r.body_mut() = Body::from("x");
+        r
+    };
+    let a = json_of(send(&t.app, upload("index.html", Some("Zebra page"))).await).await;
+    json_of(send(&t.app, upload("b.txt", None)).await).await;
+    json_of(send(&t.app, upload("c.txt", Some("apple notes"))).await).await;
+
+    // the description is listed, the file name stays as `name`; sorting by
+    // name uses what is shown (description, else file name)
+    let list = json_of(
+        send(
+            &t.app,
+            req("GET", "/api/me/shares?sort=name", Some(&ann), None),
+        )
+        .await,
+    )
+    .await;
+    let shown: Vec<String> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            i["description"]
+                .as_str()
+                .unwrap_or(i["name"].as_str().unwrap())
+                .to_string()
+        })
+        .collect();
+    assert_eq!(shown, ["apple notes", "b.txt", "Zebra page"]);
+    let zebra = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["description"] == "Zebra page")
+        .unwrap();
+    assert_eq!(zebra["name"], "index.html");
+
+    // the owner renames; empty removes; other users can't, admins can
+    let token = a["token"].as_str().unwrap();
+    let path = format!("/api/me/shares/{token}");
+    let r = send(
+        &t.app,
+        req(
+            "PATCH",
+            &path,
+            Some(&ann),
+            Some(json!({"description": " Website v2 "})),
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json_of(r).await["description"], "Website v2");
+    let r = send(
+        &t.app,
+        req(
+            "PATCH",
+            &path,
+            Some(&bob),
+            Some(json!({"description": "mine now"})),
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = send(
+        &t.app,
+        req(
+            "PATCH",
+            &path,
+            Some(&ops),
+            Some(json!({"description": "checked by ops"})),
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(
+        &t.app,
+        req("PATCH", &path, Some(&ann), Some(json!({"description": ""}))),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let list = json_of(send(&t.app, req("GET", "/api/me/shares", Some(&ann), None)).await).await;
+    let it = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["token"] == token)
+        .unwrap();
+    assert!(it.get("description").is_none(), "{it}");
+    assert_eq!(it["name"], "index.html");
+    // cookie writes still need the app's Origin
+    let mut r = req(
+        "PATCH",
+        &path,
+        Some(&ann),
+        Some(json!({"description": "x"})),
+    );
+    r.headers_mut()
+        .insert(header::ORIGIN, "https://content.example".parse().unwrap());
+    assert_eq!(send(&t.app, r).await.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn cookie_writes_need_own_origin() {
     let t = setup(|_| {}).await;
     let s = login(&t, &who("ops1", &["ops"])).await.unwrap();
@@ -969,7 +1086,7 @@ async fn require_login_and_mcp_with_token() {
                     auth.clone(),
                     4,
                     "tools/call",
-                    json!({"name": "prepare_upload", "arguments": {"expires": "2h"}}),
+                    json!({"name": "prepare_upload", "arguments": {"expires": "2h", "description": "Logs from disk"}}),
                 )),
             )
             .await;
@@ -1011,6 +1128,13 @@ async fn require_login_and_mcp_with_token() {
                 .map(|i| i["name"].as_str().unwrap_or(""))
                 .collect();
             assert!(names.contains(&"disk.bin"), "{list}");
+            let disk = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["name"] == "disk.bin")
+                .unwrap();
+            assert_eq!(disk["description"], "Logs from disk");
             let r = send(
                 &t.app,
                 Request::get(format!("/s/{}/disk.bin", prep["token"].as_str().unwrap()))

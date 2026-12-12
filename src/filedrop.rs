@@ -75,6 +75,11 @@ pub struct DropParams {
     pub max_size: Option<String>,
     #[schemars(description = "Max number of files (default and cap: server MAX_FILES)")]
     pub max_files: Option<usize>,
+    #[schemars(
+        description = "Short description of what this is for, shown in the owner's share list (max 200 characters)"
+    )]
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -99,6 +104,8 @@ pub struct DropResponse {
     pub delete_url: String,
     /// For both cancel_url and delete_url (`X-Delete-Token`).
     pub delete_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 fn build_response(cfg: &Config, d: &DropCreated) -> DropResponse {
@@ -117,6 +124,7 @@ fn build_response(cfg: &Config, d: &DropCreated) -> DropResponse {
         cancel_url: format!("{}/api/drop/{}", cfg.public_url, d.upload_token),
         delete_url: format!("{}/api/share/{}", cfg.public_url, m.share_token),
         delete_token: d.delete_token.clone(),
+        description: m.description.clone(),
     }
 }
 
@@ -154,8 +162,17 @@ pub async fn create_drop(
     };
     let grace = cfg.drop_grace;
     let store = state.store.clone();
+    let description = p.description.clone();
     let d = tokio::task::spawn_blocking(move || {
-        store.create_drop_owned(window, keep, grace, max_size, max_files, owner)
+        store.create_drop_owned(
+            window,
+            keep,
+            grace,
+            max_size,
+            max_files,
+            owner,
+            description.as_deref(),
+        )
     })
     .await
     .map_err(|e| CreateError::Io(std::io::Error::other(e)))?
@@ -177,9 +194,10 @@ struct DropParamsQuery {
     keep: Option<String>,
     max_size: Option<String>,
     max_files: Option<String>,
+    description: Option<String>,
 }
 
-/// `POST /api/drop?expires=&keep=&max_size=&max_files=`: JSON reply,
+/// `POST /api/drop?expires=&keep=&max_size=&max_files=&description=`: JSON reply,
 /// `?format=text` for just the upload URL.
 async fn create(
     State(state): State<Shared>,
@@ -204,6 +222,7 @@ async fn create(
         keep: q.params.keep,
         max_size: q.params.max_size,
         max_files,
+        description: q.params.description,
     };
     match create_drop(&state, &p, access.owner()).await {
         Ok(r) => {
