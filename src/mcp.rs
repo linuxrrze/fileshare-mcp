@@ -31,6 +31,7 @@ use serde::Deserialize;
 use crate::{
     Shared,
     access::{Access, READ_ONLY_MSG},
+    filedrop::{CreateError, DropParams, create_drop},
     store::{UploadError, sanitize_path, valid_token},
     upload::{bearer, build_response, ct_eq, ttl},
 };
@@ -40,7 +41,8 @@ base64) and returns an unguessable URL that expires: links are temporary, never 
 so tell the user when they stop working (expires_at). HTML shares render in the browser and relative \
 links between files of one share work (e.g. index.html + img/logo.png). Every byte passed through \
 these tools goes through your context window: for large or binary files on disk prefer the HTTP API \
-(`curl -T <file> <PUBLIC_URL>/api/upload/<name>` prints the URL).";
+(`curl -T <file> <PUBLIC_URL>/api/upload/<name>` prints the URL). To receive files from someone \
+else, create_drop makes an anonymous upload link.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct McpFile {
@@ -226,6 +228,34 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
         })?;
         tracing::info!(token = %&created.token[..6], files = created.files.len(), client = %client, "share created via MCP");
         let r = build_response(cfg, &created);
+        Ok(json_result(serde_json::to_value(&r).unwrap_or_default()))
+    }
+
+    #[tool(
+        description = "Create an upload link for someone else: whoever opens upload_url \
+can upload files anonymously, in the browser or with curl, until the link expires; after the \
+first upload it stays open for a grace period (grace_seconds) for more files, then closes. \
+Uploaded files can't be replaced. They appear at share_url (404 until the first upload) and \
+are kept for `keep` after the latest upload. Give the recipient only upload_url; keep share_url \
+and delete_token. Refused for clients outside the server's WRITE_ALLOWED_NETS."
+    )]
+    async fn create_drop(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<DropParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let client = require_write(&parts)?;
+        let cfg = &self.state.cfg;
+        if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() {
+            return Err(err(
+                "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP upload links",
+            ));
+        }
+        let r = create_drop(&self.state, &args).await.map_err(|e| match e {
+            CreateError::Bad(m) => err(m),
+            CreateError::Io(e) => internal("create_drop storage", e),
+        })?;
+        tracing::info!(drop = %&r.upload_token[..6], token = %&r.token[..6], client = %client, "upload link created via MCP");
         Ok(json_result(serde_json::to_value(&r).unwrap_or_default()))
     }
 

@@ -62,7 +62,8 @@ your homelab domain. With the sandbox on this matters much less.
 
 ### Web
 Open `PUBLIC_URL`, drop files or a folder, choose how long the link lasts,
-then copy the link. The page can also delete the share again.
+then copy the link. The page can also delete the share again. To collect
+files from someone else, use **Request files** (see [Upload links](#upload-links-receiving-files)).
 
 ### curl
 ```sh
@@ -87,8 +88,56 @@ curl -X DELETE -H "X-Delete-Token: <delete token>" https://share.example.de/api/
 | `POST /api/upload` | multipart. `file` (repeatable; the filename may contain `dir/x.png`), `expires`, `unpack`. Replies with JSON (`url`, `share_url`, `token`, `expires_at`, `delete_url`, `delete_token`, `files`); `?format=text` gives just the URL. |
 | `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header. Replies with the URL; `?format=json` gives the JSON. |
 | `DELETE /api/share/<token>` | Header `X-Delete-Token`. |
+| `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`. Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
+| `DELETE /api/drop/<upload token>` | Closes the link; files already uploaded stay. Header `X-Delete-Token`. |
+| `GET /d/<upload token>` | Upload page for the recipient. |
+| `POST /d/<upload token>` / `PUT /d/<upload token>/<name>` | Anonymous upload: multipart `file` (repeatable), or a raw body. Replies with what was received and `closes_at`. |
 | `GET /s/<token>/[path]` | Served inline, with the content type from the extension. `index.html` is served for directory URLs. Only the share root lists its files when it has no `index.html`; a subdirectory without one returns 404 ("not found (or expired)", the same answer as for an unknown or expired share). `?download=1` forces a download. |
 | `GET /healthz` | Liveness. |
+
+### Upload links (receiving files)
+To get files *from* someone, create an upload link and send it to them. On
+the web page, use **Request files**. They open the link in a browser, or
+use curl, and upload without any token. The files appear at a share URL
+that only you got.
+
+```sh
+# create (same checks as an upload: UPLOAD_TOKEN, WRITE_ALLOWED_NETS)
+curl -X POST "https://share.example.de/api/drop?expires=3d&keep=7d&max_size=500M&max_files=20"
+# -> {"upload_url": ".../d/<upload token>", "share_url": ".../s/<token>/", "delete_token": ...}
+
+# the recipient: browser at upload_url (files and folders), or
+curl -F file=@a.pdf -F file=@b.pdf https://share.example.de/d/<upload token>
+curl -T report.pdf https://share.example.de/d/<upload token>/report.pdf
+
+# close the link early (files already uploaded stay)
+curl -X DELETE -H "X-Delete-Token: <delete token>" https://share.example.de/api/drop/<upload token>
+```
+
+- **Lifetime:** an unused link works until `expires`. The first upload
+  starts a grace period (`DROP_GRACE`, default 30 minutes). Until it ends the
+  recipient can add more files in further uploads, even past `expires`. Then
+  the link closes for good. The clock starts at the first *upload*, not the
+  first page view, so link previews and mail scanners that open the URL
+  don't use up the time.
+- **Write-once files:** one upload can carry many files. A file name that was
+  already uploaded can't be replaced or deleted through the link.
+  `max_size` and `max_files` count across all uploads. Both default to, and
+  are capped at, `MAX_UPLOAD_SIZE` and `MAX_FILES`. Zips are stored as
+  uploaded, not unpacked.
+- **One upload at a time:** an upload claims the link atomically. A second
+  upload running at the same time gets `409`, and an upload to a closed link
+  gets `404`. A *failed* upload (too large, interrupted, bad or duplicate
+  file name) changes nothing.
+- **Keeping:** the share lives for `keep` after the latest upload. `expires`
+  and `keep` default to `DEFAULT_EXPIRY` and are capped at `MAX_EXPIRY`.
+- **Anonymous:** `/d/...` needs neither `UPLOAD_TOKEN` nor
+  `WRITE_ALLOWED_NETS`, because the 128-bit link is the credential. That is
+  the point: an internal user can collect files from an external one. The
+  recipient sees the files uploaded through the link so far, but never the
+  share URL.
+- The share uses the link's `delete_token`. `DELETE /api/share/<token>`
+  removes the files, and that closes the link as well.
 
 `unpack` defaults to true when the upload is exactly one `.zip`. Pass
 `unpack=0` to share the zip itself. Zip extraction:
@@ -117,6 +166,7 @@ claude mcp add --transport http fileshare http://fileshare:8080/mcp
 | `list_share {share}` | Lists the files (path, size, mime, URL) and the expiry. |
 | `read_file {url, path?}` | Returns text as text, images as image content, and anything else as a base64 resource. Capped by `MCP_MAX_READ`. |
 | `delete_share {share, delete_token}` | Deletes the share immediately. |
+| `create_drop {expires?, keep?, max_size?, max_files?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
 
 MCP shares are temporary like every other share, never permanent download
 links: after `expires_at` the URL returns 404 and the files are deleted. The
@@ -135,7 +185,7 @@ it prints the URL. For an HTML page with assets, zip the folder and upload the .
 Small text/HTML can also go through the `fileshare` MCP tools.
 ```
 
-If `UPLOAD_TOKEN` is set and `MCP_API_KEY` isn't, `create_share` refuses to
+If `UPLOAD_TOKEN` is set and `MCP_API_KEY` isn't, `create_share` and `create_drop` refuse to
 work, so an open `/mcp` can't get around the protected upload API.
 
 ### Internal read/write, external read-only
@@ -196,6 +246,9 @@ internal client in `X-Forwarded-For`.
 
 `UPLOAD_TOKEN` and `MCP_API_KEY` still apply on top of the network check.
 
+Upload links are the exception: `/d/<upload token>` accepts its one upload
+from any client. Only *creating* a link is restricted.
+
 ### Limits against abuse
 
 Uploads are anonymous by default, so every upload path is bounded:
@@ -211,6 +264,10 @@ Uploads are anonymous by default, so every upload path is bounded:
   is aborted and its staging directory removed.
 - **Concurrency:** at most `MAX_CONCURRENT_UPLOADS` uploads run at once. The
   rest get `503` with `Retry-After`.
+- **Upload links:** the same bounds apply, with the link's own `max_size`
+  and `max_files` counted across all of its uploads. A link accepts uploads
+  only until `DROP_GRACE` after its first one. A closed link is swept. A
+  claim left by a crashed process is swept after 24 hours.
 
 There is **no global disk quota and no per-client rate limit**. A public,
 anonymous instance can be filled up with repeated uploads that last up to
@@ -335,6 +392,7 @@ All settings are environment variables; see `.env.sample`.
 | `MAX_CONCURRENT_UPLOADS` | `16` | Further uploads get `503`. |
 | `CONTENT_SANDBOX` | `true` | Serves shares with a CSP sandbox (see "Two hostnames"). |
 | `SWEEP_INTERVAL` | `5m` | |
+| `DROP_GRACE` | `30m` | How long an upload link stays open for more files after its first upload. |
 | `UPLOAD_TOKEN` | empty (anonymous) | If set, uploads need `Authorization: Bearer …`. The web page then asks for it. |
 | `MCP_API_KEY` | empty (open) | If set, `/mcp` needs `Authorization: Bearer …` or `X-API-Key`. `.env.sample` ships the placeholder `CHANGE_ME`; fileshare refuses to start while any secret still contains it (in any letter case). |
 | `WRITE_ALLOWED_NETS` | empty (everyone) | CIDRs/addresses that may upload and delete; others are read-only. |
@@ -382,7 +440,7 @@ PUBLIC_URL=http://app.localhost:8080 CONTENT_URL=http://content.localhost:8080 \
 | File | Used by CI? | Purpose |
 | --- | --- | --- |
 | `Cargo.toml` / `Cargo.lock` | yes | Crate and pinned dependencies. `version` is the image tag. Run `cargo update` to pick up crate fixes, then commit the lock file. |
-| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`. |
+| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `filedrop.rs` (upload links), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`, `assets/drop.html`. |
 | `Dockerfile` | yes | `rust:alpine` runs `cargo test`, then `cargo auditable` builds a static musl binary, which goes onto `scratch`. The image holds only the binary, `/data` and the banner text (about 5 MB, 2 files). The binary prints the startup banner itself (`LABEL de.linux-ng.image-banner=builtin`) and is its own healthcheck client. |
 | `.fileshare-base-digest` | yes | Registry digest of the `rust:alpine` build image the last build used. With a scratch final stage, that's the only base. A new digest means a new toolchain and musl, which are linked into the binary. Updated automatically by CI. |
 | `.env.sample` | no | Runtime settings template. Real tokens go only in the local, gitignored `.env`. |

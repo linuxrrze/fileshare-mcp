@@ -2,6 +2,7 @@
 //! with an MCP endpoint. See README.md.
 
 mod access;
+mod filedrop;
 #[cfg(test)]
 mod http_tests;
 mod mcp;
@@ -59,6 +60,8 @@ pub struct Config {
     pub mcp_max_read: u64,
     pub mcp_max_body: usize,
     pub sweep_interval: Duration,
+    /// How long an upload link stays open after its first upload.
+    pub drop_grace: Duration,
 }
 
 impl Config {
@@ -150,6 +153,7 @@ impl Config {
             mcp_max_read: num("MCP_MAX_READ", 5 << 20)?,
             mcp_max_body: num("MCP_MAX_BODY", 32 << 20)? as usize,
             sweep_interval: dur("SWEEP_INTERVAL", "5m")?,
+            drop_grace: dur("DROP_GRACE", "30m")?,
         })
     }
 }
@@ -270,6 +274,7 @@ pub fn app(state: Shared) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
         .merge(upload::routes(state.clone()))
+        .merge(filedrop::routes(state.clone()))
         .merge(serve::routes(state.clone()))
         .merge(mcp::routes(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), host_guard))

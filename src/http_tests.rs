@@ -40,6 +40,7 @@ pub fn state_with(dir: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> Sha
         mcp_max_read: 1 << 20,
         mcp_max_body: 1 << 20,
         sweep_interval: Duration::from_secs(60),
+        drop_grace: Duration::from_secs(1800),
     };
     tweak(&mut cfg);
     AppState::new(cfg, Store::new(dir).unwrap())
@@ -483,7 +484,13 @@ async fn mcp_requires_api_key_when_set() {
         names.sort();
         assert_eq!(
             names,
-            ["create_share", "delete_share", "list_share", "read_file"]
+            [
+                "create_drop",
+                "create_share",
+                "delete_share",
+                "list_share",
+                "read_file"
+            ]
         );
     }
 }
@@ -1056,4 +1063,346 @@ async fn ipv6_clients_and_proxies() {
     // forged header from an untrusted IPv6 peer, zone id where the client is
     assert_eq!(status("2001:db8:1::9", Some("2001:db8:abcd::1")).await, no);
     assert_eq!(status("fd00:20::2", Some("fe80::1%eth0")).await, no);
+}
+
+// ------------------------------------------------------------ upload links
+
+fn create_drop(query: &str) -> Request<Body> {
+    Request::post(format!("/api/drop{query}"))
+        .header(header::HOST, APP)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// App-host path of an absolute app URL.
+fn app_path(url: &str) -> String {
+    url.strip_prefix(&format!("https://{APP}"))
+        .expect("app URL")
+        .to_string()
+}
+
+fn drop_multipart(path: &str, body: Vec<u8>) -> Request<Body> {
+    Request::post(path)
+        .header(header::HOST, APP)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn upload_link_batches_are_write_once_and_anonymous() {
+    let tmp = tempfile::tempdir().unwrap();
+    // internal creator, external anonymous uploader, upload token set
+    let st = state_with(tmp.path(), |c| {
+        c.upload_token = Some("sekret".into());
+        c.write_nets = crate::access::parse_nets("W", Some("10.0.0.0/8")).unwrap();
+    });
+    let app = app(st).layer(axum::middleware::map_request(
+        |mut req: Request<Body>| async move {
+            let ip = req
+                .headers()
+                .get("x-test-peer")
+                .map(|v| v.to_str().unwrap().parse().unwrap())
+                .unwrap_or("203.0.113.7".parse().unwrap());
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(ip, 1)));
+            req
+        },
+    ));
+
+    // creating needs what an upload needs: write network and upload token
+    let r = send(&app, create_drop("")).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = send(&app, from(create_drop(""), "10.0.0.1", None)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let mut req = from(
+        create_drop("?expires=1h&keep=2h&max_size=1K&max_files=2"),
+        "10.0.0.1",
+        None,
+    );
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, "Bearer sekret".parse().unwrap());
+    let r = send(&app, req).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let d: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    assert_eq!(d["max_size"], 1024);
+    assert_eq!(d["max_files"], 2);
+    assert_eq!(d["keep_seconds"], 7200);
+    let page_path = app_path(d["upload_url"].as_str().unwrap());
+    assert!(page_path.starts_with("/d/"));
+    let share = content_path(d["share_url"].as_str().unwrap());
+
+    // nothing at the share yet; the page works for the external client
+    assert_eq!(
+        send(&app, get(CONTENT, &share)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let r = send(&app, get(APP, &page_path)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert!(
+        r.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    assert!(body_string(r).await.contains("\"maxFiles\":2"));
+    // the content host doesn't serve it
+    assert_eq!(
+        send(&app, get(CONTENT, &page_path)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // over the limits: refused, link stays usable
+    let big = vec![b'x'; 2000];
+    let r = send(
+        &app,
+        drop_multipart(&page_path, multipart(&[("file", Some("big"), &big)])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let r = send(
+        &app,
+        drop_multipart(
+            &page_path,
+            multipart(&[
+                ("file", Some("a"), b"1"),
+                ("file", Some("b"), b"2"),
+                ("file", Some("c"), b"3"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = send(
+        &app,
+        drop_multipart(&page_path, multipart(&[("file", Some("../x"), b"1")])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(staging_dirs(tmp.path()), 0);
+
+    // the anonymous upload; the reply doesn't reveal the share
+    let r = send(
+        &app,
+        drop_multipart(
+            &page_path,
+            multipart(&[
+                ("file", Some("dir/a.txt"), b"hello"),
+                ("expires", None, b"30d"),
+            ]),
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let text = body_string(r).await;
+    assert!(!text.contains(d["token"].as_str().unwrap()), "{text}");
+    let done: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(done["files"][0]["path"], "dir/a.txt");
+    assert_eq!(done["total"], 5);
+    let closes = done["closes_at_unix"].as_u64().unwrap();
+    let now = crate::store::now_secs();
+    assert!(
+        (now + 1790..=now + 1800).contains(&closes),
+        "grace: {closes}"
+    );
+
+    // within the grace period: the page lists what's there, a second batch
+    // adds to it, an uploaded name can't be replaced
+    let r = send(&app, get(APP, &page_path)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = body_string(r).await;
+    assert!(html.contains("\"used\":true") && html.contains("dir/a.txt"));
+    let r = send(
+        &app,
+        Request::put(format!("{page_path}/dir/a.txt"))
+            .header(header::HOST, APP)
+            .body(Body::from("evil"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = send(
+        &app,
+        drop_multipart(&page_path, multipart(&[("file", Some("b"), b"2")])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let done: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    assert_eq!(done["uploaded_files"], 2);
+    // a third file is over max_files=2
+    let r = send(
+        &app,
+        drop_multipart(&page_path, multipart(&[("file", Some("c"), b"3")])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // the creator reads the files; keep (2h), not the uploader's expires
+    let r = send(&app, get(CONTENT, &format!("{share}dir/a.txt"))).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(body_string(r).await, "hello");
+    let r = send(&app, get(CONTENT, &format!("{share}b"))).await;
+    assert_eq!(body_string(r).await, "2");
+    let meta = tmp_meta(tmp.path(), d["token"].as_str().unwrap());
+    assert!(meta.expires_at <= crate::store::now_secs() + 7200);
+    // and deletes them with the drop's delete token
+    let r = send(
+        &app,
+        from(
+            Request::delete(app_path(d["delete_url"].as_str().unwrap()))
+                .header(header::HOST, APP)
+                .header("x-delete-token", d["delete_token"].as_str().unwrap())
+                .body(Body::empty())
+                .unwrap(),
+            "10.0.0.1",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+fn tmp_meta(dir: &std::path::Path, token: &str) -> crate::store::Meta {
+    serde_json::from_slice(&std::fs::read(dir.join(token).join("meta.json")).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn upload_link_put_cancel_and_bad_params() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |_| {}));
+
+    for q in [
+        "?max_size=0",
+        "?max_size=lots",
+        "?max_files=0",
+        "?max_files=x",
+        "?keep=0",
+    ] {
+        let r = send(&app, create_drop(q)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{q}");
+    }
+    // limits are capped at the server's
+    let r = send(
+        &app,
+        create_drop("?max_size=1T&max_files=999999&format=text"),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let delete_token = r.headers()["x-delete-token"].to_str().unwrap().to_string();
+    let share = content_path(r.headers()["x-share-url"].to_str().unwrap());
+    let page_path = app_path(body_string(r).await.trim());
+    let token = page_path.strip_prefix("/d/").unwrap().to_string();
+    let info = tmp_drop(tmp.path(), &token);
+    assert_eq!(info["max_size"], 1 << 20);
+    assert_eq!(info["max_files"], 100);
+
+    // raw PUT
+    let r = send(
+        &app,
+        Request::put(format!("{page_path}/report.pdf"))
+            .header(header::HOST, APP)
+            .body(Body::from("pdf"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(
+        body_string(send(&app, get(CONTENT, &format!("{share}report.pdf"))).await).await,
+        "pdf"
+    );
+    // an uploaded name with `</script>` stays inert in the upload page
+    let r = send(
+        &app,
+        Request::put(format!("{page_path}/x%3C%2Fscript%3E%3Cb%3E.txt"))
+            .header(header::HOST, APP)
+            .body(Body::from("x"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let html = body_string(send(&app, get(APP, &page_path)).await).await;
+    assert!(html.contains("x\\u003c/script>\\u003cb>.txt"), "{html}");
+    assert_eq!(html.matches("</script>").count(), 1);
+    // closing a used link: no more uploads, files stay
+    let cancel = |path: String, tok: &str| {
+        Request::delete(path)
+            .header(header::HOST, APP)
+            .header("x-delete-token", tok)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let r = send(&app, cancel(format!("/api/drop/{token}"), &delete_token)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(
+        &app,
+        Request::put(format!("{page_path}/more.pdf"))
+            .header(header::HOST, APP)
+            .body(Body::from("x"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(&app, get(CONTENT, &format!("{share}report.pdf")))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let r = send(&app, create_drop("")).await;
+    let d: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    let cancel_path = app_path(d["cancel_url"].as_str().unwrap());
+    let r = send(&app, cancel(cancel_path.clone(), "wrong")).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = send(
+        &app,
+        cancel(cancel_path, d["delete_token"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(&app, get(APP, &app_path(d["upload_url"].as_str().unwrap()))).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // garbage tokens
+    assert_eq!(
+        send(&app, get(APP, "/d/..%2f..%2fetc")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+fn tmp_drop(dir: &std::path::Path, token: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join(format!(".drop-{token}.json"))).unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mcp_create_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |_| {}));
+    let mut m = Mcp::new(&app, &[]);
+    m.init().await;
+    let d = tool_json(
+        &m.call("create_drop", json!({"expires": "2h", "max_files": 3}))
+            .await,
+    );
+    assert_eq!(d["max_files"], 3);
+    let page_path = app_path(d["upload_url"].as_str().unwrap());
+    let r = send(
+        &app,
+        drop_multipart(&page_path, multipart(&[("file", Some("x.txt"), b"hey")])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let r = m
+        .call("read_file", json!({"url": d["share_url"], "path": "x.txt"}))
+        .await;
+    assert_eq!(r["result"]["content"][0]["resource"]["text"], "hey");
+    let r = m.call("create_drop", json!({"max_size": "nope"})).await;
+    assert!(
+        r["result"]["isError"] == true || r.get("error").is_some(),
+        "{r}"
+    );
 }

@@ -5,12 +5,18 @@
 //!   <token>/files/<path>     the shared files
 //!   .tmp-<token>/            a share being uploaded; renamed to <token> on commit,
 //!                            so a half-written share is never reachable
+//!   .drop-<token>.json       an open upload link (drop): anyone holding the token
+//!                            may upload into the share named in it, until the
+//!                            link expires or its grace period after the first
+//!                            upload ends
+//!   .dropclaim-<token>.json  the same drop while an upload to it runs; renaming
+//!                            it there is the atomic "one upload at a time" claim
 //!
 //! The token is the only secret protecting a share: 128 random bits from a
 //! CSPRNG, base32 (lowercase, no padding) = 26 characters.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     io::{Read, Write},
     path::PathBuf,
@@ -22,6 +28,9 @@ use sha2::{Digest, Sha256};
 
 pub const TOKEN_LEN: usize = 26;
 const TMP_PREFIX: &str = ".tmp-";
+const DROP_PREFIX: &str = ".drop-";
+const CLAIM_PREFIX: &str = ".dropclaim-";
+const DROP_SUFFIX: &str = ".json";
 /// Max length of one stored path (bytes) and of one path component.
 const MAX_PATH_LEN: usize = 1024;
 const MAX_COMPONENT_LEN: usize = 255;
@@ -59,6 +68,79 @@ pub struct Created {
     pub delete_token: String,
     pub expires_at: u64,
     pub files: Vec<FileEntry>,
+}
+
+/// An upload link (drop): anonymous uploads into a share that exists once
+/// the first upload has committed. After that first upload the link stays
+/// open for `grace_secs` more, then closes for good.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DropMeta {
+    pub created: u64,
+    /// The link stops working at this time unless it has been used by then.
+    pub expires_at: u64,
+    /// Lifetime of the share, counted from the latest upload.
+    pub keep_secs: u64,
+    /// How long uploads stay possible after the first one.
+    #[serde(default)]
+    pub grace_secs: u64,
+    /// Time of the first successful upload.
+    #[serde(default)]
+    pub first_upload: Option<u64>,
+    pub max_size: u64,
+    pub max_files: usize,
+    /// Token of the share the upload becomes (known to the drop's creator).
+    pub share_token: String,
+    /// Hash of the creator's delete token: cancels the drop, deletes the share.
+    pub delete_token_hash: String,
+}
+
+impl DropMeta {
+    /// When the link stops accepting uploads: `expires_at` while unused,
+    /// the end of the grace period once used.
+    pub fn closes_at(&self) -> u64 {
+        match self.first_upload {
+            Some(t) => t + self.grace_secs,
+            None => self.expires_at,
+        }
+    }
+    pub fn is_closed(&self, now: u64) -> bool {
+        now >= self.closes_at()
+    }
+}
+
+/// Result of one upload into a drop.
+#[derive(Debug, Clone)]
+pub struct DropUpload {
+    /// The files of this upload.
+    pub files: Vec<FileEntry>,
+    pub closes_at: u64,
+    /// Everything in the share so far.
+    pub total_files: usize,
+    pub total_bytes: u64,
+}
+
+/// Result of creating a drop, returned to its creator only.
+#[derive(Debug, Clone)]
+pub struct DropCreated {
+    pub upload_token: String,
+    pub delete_token: String,
+    pub meta: DropMeta,
+}
+
+/// Exclusive right to upload into a drop, held while one upload runs.
+/// Give it back with [`Store::release_drop`] or [`Store::commit_drop`].
+#[derive(Debug)]
+pub struct Claim {
+    upload_token: String,
+    pub meta: DropMeta,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ClaimError {
+    /// Unknown, expired, cancelled or closed.
+    NotFound,
+    /// Another upload to this link is running.
+    Busy,
 }
 
 #[derive(Debug)]
@@ -161,6 +243,9 @@ pub struct Staging {
     max_total: u64,
     /// Max number of files in the share (every upload path, incl. zips).
     max_files: usize,
+    /// Files already in the share (drop uploads after the first): they
+    /// count against the limits and can't be replaced.
+    existing: BTreeSet<String>,
 }
 
 impl Staging {
@@ -170,13 +255,25 @@ impl Staging {
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
+    pub fn max_total(&self) -> u64 {
+        self.max_total
+    }
+    pub fn max_files(&self) -> usize {
+        self.max_files
+    }
     pub fn paths(&self) -> impl Iterator<Item = &String> {
         self.files.keys()
     }
     /// Path inside the staging dir for `rel` (already sanitised); creates parents.
     /// Fails once the share would hold more than `max_files` files.
     pub fn prepare(&mut self, rel: &str) -> Result<PathBuf, UploadError> {
-        if !self.files.contains_key(rel) && self.files.len() >= self.max_files {
+        if self.existing.contains(rel) {
+            return Err(UploadError::Rejected(format!(
+                "{rel} was already uploaded and can't be replaced"
+            )));
+        }
+        if !self.files.contains_key(rel) && self.files.len() + self.existing.len() >= self.max_files
+        {
             return Err(UploadError::Rejected(format!(
                 "too many files (limit {})",
                 self.max_files
@@ -387,6 +484,7 @@ impl Store {
             total: 0,
             max_total,
             max_files,
+            existing: BTreeSet::new(),
         })
     }
 
@@ -395,11 +493,24 @@ impl Store {
     }
 
     pub fn commit(&self, st: Staging, ttl: Duration) -> Result<Created, UploadError> {
+        let delete_token = random_token();
+        let hash = hash_hex(&delete_token);
+        let mut c = self.commit_with(st, ttl, hash)?;
+        c.delete_token = delete_token;
+        Ok(c)
+    }
+
+    /// Commit with a given delete-token hash; `Created::delete_token` is empty.
+    fn commit_with(
+        &self,
+        st: Staging,
+        ttl: Duration,
+        delete_token_hash: String,
+    ) -> Result<Created, UploadError> {
         if st.files.is_empty() {
             self.abort(st);
             return Err(UploadError::Rejected("no files uploaded".into()));
         }
-        let delete_token = random_token();
         let now = now_secs();
         let files: Vec<FileEntry> = st
             .files
@@ -413,7 +524,7 @@ impl Store {
         let meta = Meta {
             created: now,
             expires_at: now + ttl.as_secs().max(1),
-            delete_token_hash: hash_hex(&delete_token),
+            delete_token_hash,
             files: files.clone(),
         };
         let write = (|| -> io::Result<()> {
@@ -426,7 +537,7 @@ impl Store {
         }
         Ok(Created {
             token: st.token,
-            delete_token,
+            delete_token: String::new(),
             expires_at: meta.expires_at,
             files,
         })
@@ -457,6 +568,245 @@ impl Store {
         fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)
     }
 
+    fn drop_path(&self, token: &str) -> PathBuf {
+        self.root.join(format!("{DROP_PREFIX}{token}{DROP_SUFFIX}"))
+    }
+    fn claim_path(&self, token: &str) -> PathBuf {
+        self.root
+            .join(format!("{CLAIM_PREFIX}{token}{DROP_SUFFIX}"))
+    }
+
+    /// Create an upload link open for `window` (and for `grace` after its
+    /// first upload); the share lives for `keep` after the latest upload.
+    pub fn create_drop(
+        &self,
+        window: Duration,
+        keep: Duration,
+        grace: Duration,
+        max_size: u64,
+        max_files: usize,
+    ) -> io::Result<DropCreated> {
+        let upload_token = random_token();
+        let delete_token = random_token();
+        let now = now_secs();
+        let meta = DropMeta {
+            created: now,
+            expires_at: now + window.as_secs().max(1),
+            keep_secs: keep.as_secs().max(1),
+            grace_secs: grace.as_secs(),
+            first_upload: None,
+            max_size,
+            max_files: max_files.max(1),
+            share_token: random_token(),
+            delete_token_hash: hash_hex(&delete_token),
+        };
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.drop_path(&upload_token))?;
+        f.write_all(&serde_json::to_vec_pretty(&meta)?)?;
+        Ok(DropCreated {
+            upload_token,
+            delete_token,
+            meta,
+        })
+    }
+
+    fn read_drop(path: &std::path::Path) -> Option<DropMeta> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    /// An open (unclaimed, not closed) drop.
+    pub fn drop_info(&self, token: &str) -> Option<DropMeta> {
+        if !valid_token(token) {
+            return None;
+        }
+        Self::read_drop(&self.drop_path(token)).filter(|m| !m.is_closed(now_secs()))
+    }
+
+    /// An open drop and the files uploaded to it so far.
+    pub fn drop_status(&self, token: &str) -> Option<(DropMeta, Vec<FileEntry>)> {
+        let m = self.drop_info(token)?;
+        let files = match m.first_upload {
+            None => Vec::new(),
+            Some(_) => self.read_meta(&m.share_token)?.files,
+        };
+        Some((m, files))
+    }
+
+    /// A share's metadata, expired or not.
+    fn read_meta(&self, token: &str) -> Option<Meta> {
+        serde_json::from_slice(&fs::read(self.root.join(token).join("meta.json")).ok()?).ok()
+    }
+
+    /// Take the exclusive right to upload into a drop. The rename is atomic:
+    /// of several concurrent uploads exactly one gets the claim.
+    pub fn claim_drop(&self, token: &str) -> Result<Claim, ClaimError> {
+        if !valid_token(token) {
+            return Err(ClaimError::NotFound);
+        }
+        let claim = self.claim_path(token);
+        if fs::rename(self.drop_path(token), &claim).is_err() {
+            return Err(if claim.exists() {
+                ClaimError::Busy
+            } else {
+                ClaimError::NotFound
+            });
+        }
+        // The claim's age (for the sweeper) counts from now, not from the
+        // drop's creation.
+        let _ = fs::File::options()
+            .write(true)
+            .open(&claim)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        match Self::read_drop(&claim) {
+            // Once used, the drop lives only as long as its share: deleting
+            // the share closes the link too.
+            Some(meta)
+                if !meta.is_closed(now_secs())
+                    && (meta.first_upload.is_none()
+                        || self.read_meta(&meta.share_token).is_some()) =>
+            {
+                Ok(Claim {
+                    upload_token: token.to_string(),
+                    meta,
+                })
+            }
+            _ => {
+                let _ = fs::remove_file(&claim);
+                Err(ClaimError::NotFound)
+            }
+        }
+    }
+
+    /// Give a claim back after a failed upload, so the link can be retried.
+    pub fn release_drop(&self, c: Claim) {
+        let _ = fs::rename(
+            self.claim_path(&c.upload_token),
+            self.drop_path(&c.upload_token),
+        );
+    }
+
+    /// Staging area for the claimed drop's share, with the drop's limits;
+    /// files already uploaded count against them and can't be replaced.
+    pub fn begin_drop(&self, c: &Claim) -> io::Result<Staging> {
+        let token = c.meta.share_token.clone();
+        let dir = self.root.join(format!("{TMP_PREFIX}{token}"));
+        // A left-over staging dir of an interrupted attempt is ours to reuse.
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("files"))?;
+        let old = match c.meta.first_upload {
+            None => Vec::new(),
+            Some(_) => {
+                self.read_meta(&token)
+                    .ok_or_else(|| io::Error::other("drop share has no metadata"))?
+                    .files
+            }
+        };
+        Ok(Staging {
+            token,
+            dir,
+            files: BTreeMap::new(),
+            total: old.iter().map(|f| f.size).sum(),
+            max_total: c.meta.max_size,
+            max_files: c.meta.max_files,
+            existing: old.into_iter().map(|f| f.path).collect(),
+        })
+    }
+
+    /// Commit an upload into the drop's share: the first one creates it,
+    /// later ones add to it. The claim is given back either way (failure
+    /// leaves the link as it was).
+    pub fn commit_drop(&self, st: Staging, mut c: Claim) -> Result<DropUpload, UploadError> {
+        let batch: Vec<FileEntry> = st
+            .files
+            .iter()
+            .map(|(path, size)| FileEntry {
+                path: path.clone(),
+                size: *size,
+                mime: mime_for(path),
+            })
+            .collect();
+        let res = match c.meta.first_upload {
+            None => self
+                .commit_with(
+                    st,
+                    Duration::from_secs(c.meta.keep_secs),
+                    c.meta.delete_token_hash.clone(),
+                )
+                .map(|_| ()),
+            Some(_) => self.append(st, c.meta.keep_secs),
+        };
+        let added = match res {
+            Ok(()) => self.read_meta(&c.meta.share_token),
+            Err(e) => {
+                self.release_drop(c);
+                return Err(e);
+            }
+        };
+        if c.meta.first_upload.is_none() {
+            c.meta.first_upload = Some(now_secs());
+            // Holding the claim, nobody else reads or writes this file.
+            if let Err(e) = serde_json::to_vec_pretty(&c.meta)
+                .map_err(io::Error::from)
+                .and_then(|j| fs::write(self.claim_path(&c.upload_token), j))
+            {
+                tracing::error!("drop: cannot record first upload: {e}");
+            }
+        }
+        let meta = added.ok_or_else(|| UploadError::Io(io::Error::other("share vanished")))?;
+        let up = DropUpload {
+            files: batch,
+            closes_at: c.meta.closes_at(),
+            total_files: meta.files.len(),
+            total_bytes: meta.files.iter().map(|f| f.size).sum(),
+        };
+        self.release_drop(c);
+        Ok(up)
+    }
+
+    /// Move the staged files into the existing share `st.token` and rewrite
+    /// its metadata (atomically); its expiry moves to `keep` from now.
+    fn append(&self, st: Staging, keep: u64) -> Result<(), UploadError> {
+        if st.files.is_empty() {
+            self.abort(st);
+            return Err(UploadError::Rejected("no files uploaded".into()));
+        }
+        let share = self.root.join(&st.token);
+        let res = (|| -> io::Result<()> {
+            let mut meta = self
+                .read_meta(&st.token)
+                .ok_or_else(|| io::Error::other("drop share has no metadata"))?;
+            for (path, size) in &st.files {
+                let dest = share.join("files").join(path);
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::rename(st.dir.join("files").join(path), &dest)?;
+                meta.files.push(FileEntry {
+                    path: path.clone(),
+                    size: *size,
+                    mime: mime_for(path),
+                });
+            }
+            meta.expires_at = meta.expires_at.max(now_secs() + keep);
+            let tmp = share.join("meta.json.tmp");
+            fs::write(&tmp, serde_json::to_vec_pretty(&meta)?)?;
+            fs::rename(&tmp, share.join("meta.json"))
+        })();
+        self.abort(st);
+        res.map_err(UploadError::from)
+    }
+
+    /// Cancel an open drop (creator's delete token).
+    pub fn cancel_drop(&self, token: &str, delete_token: &str) -> Result<(), DeleteError> {
+        let meta = self.drop_info(token).ok_or(DeleteError::NotFound)?;
+        if hash_hex(delete_token) != meta.delete_token_hash {
+            return Err(DeleteError::Forbidden);
+        }
+        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)
+    }
+
     /// Remove expired shares and abandoned uploads. Returns the number removed.
     pub fn sweep(&self) -> usize {
         let now = now_secs();
@@ -473,6 +823,27 @@ impl Store {
                 .ok()
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .unwrap_or_default();
+            let drop_token = |prefix: &str| {
+                name.strip_prefix(prefix)
+                    .and_then(|r| r.strip_suffix(DROP_SUFFIX))
+                    .filter(|t| valid_token(t))
+                    .is_some()
+            };
+            if drop_token(DROP_PREFIX) || drop_token(CLAIM_PREFIX) {
+                let stale = if name.starts_with(DROP_PREFIX) {
+                    match Self::read_drop(&path) {
+                        Some(m) => m.is_closed(now),
+                        None => age > Duration::from_secs(3600),
+                    }
+                } else {
+                    // a claim held for a day: the upload died with the process
+                    age > Duration::from_secs(24 * 3600)
+                };
+                if stale && fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+                continue;
+            }
             let stale = if let Some(t) = name.strip_prefix(TMP_PREFIX) {
                 // an upload still running for a day is abandoned
                 valid_token(t) && age > Duration::from_secs(24 * 3600)
@@ -689,6 +1060,183 @@ mod tests {
         data.extend_from_slice(b"PK\x01\x02tail");
         fs::write(&p, &data).unwrap();
         assert_eq!(count_central_headers(&p, usize::MAX).unwrap(), 1);
+    }
+
+    fn mk_drop(store: &Store, max_size: u64, max_files: usize) -> DropCreated {
+        store
+            .create_drop(
+                Duration::from_secs(60),
+                Duration::from_secs(600),
+                Duration::from_secs(1800),
+                max_size,
+                max_files,
+            )
+            .unwrap()
+    }
+
+    fn upload(store: &Store, t: &str, files: &[(&str, &[u8])]) -> Result<DropUpload, UploadError> {
+        let c = store.claim_drop(t).expect("claim");
+        let mut st = store.begin_drop(&c).unwrap();
+        for (p, d) in files {
+            if let Err(e) = st.put_bytes(p, d) {
+                store.abort(st);
+                store.release_drop(c);
+                return Err(e);
+            }
+        }
+        store.commit_drop(st, c)
+    }
+
+    #[test]
+    fn drop_batches_write_once_and_grace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path()).unwrap();
+        let d = mk_drop(&store, 10, 3);
+        let t = &d.upload_token;
+        let share = &d.meta.share_token;
+        assert!(store.drop_info(t).is_some());
+        // the share doesn't exist before the first upload
+        assert!(store.load(share).is_none());
+
+        // one upload at a time
+        let c = store.claim_drop(t).unwrap();
+        assert_eq!(store.claim_drop(t).unwrap_err(), ClaimError::Busy);
+        assert!(store.drop_info(t).is_none());
+        store.release_drop(c);
+
+        // failed upload (too big) changes nothing
+        assert!(matches!(
+            upload(&store, t, &[("a", b"more than ten bytes")]),
+            Err(UploadError::TooLarge)
+        ));
+        assert!(store.drop_info(t).unwrap().first_upload.is_none());
+
+        // first batch: several files; the grace period starts
+        let up = upload(&store, t, &[("a.txt", b"hi"), ("b.txt", b"yo")]).unwrap();
+        assert_eq!(up.files.len(), 2);
+        assert_eq!((up.total_files, up.total_bytes), (2, 4));
+        let m = store.drop_info(t).unwrap();
+        let first = m.first_upload.unwrap();
+        assert_eq!(up.closes_at, first + 1800);
+        let meta = store.load(share).unwrap();
+        assert!(meta.expires_at >= now_secs() + 590);
+
+        // second batch adds; names are write-once; limits are cumulative
+        assert!(matches!(
+            upload(&store, t, &[("a.txt", b"new")]),
+            Err(UploadError::Rejected(_))
+        ));
+        assert!(matches!(
+            upload(&store, t, &[("c", b"1234567")]),
+            Err(UploadError::TooLarge)
+        ));
+        let up = upload(&store, t, &[("dir/c.txt", b"c")]).unwrap();
+        assert_eq!((up.total_files, up.total_bytes), (3, 5));
+        assert!(matches!(
+            upload(&store, t, &[("d", b"")]),
+            Err(UploadError::Rejected(_))
+        ));
+        let (_, files) = store.drop_status(t).unwrap();
+        let mut paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["a.txt", "b.txt", "dir/c.txt"]);
+        assert_eq!(
+            fs::read(store.file_path(share, "a.txt")).unwrap(),
+            b"hi",
+            "not replaced"
+        );
+        assert_eq!(fs::read(store.file_path(share, "dir/c.txt")).unwrap(), b"c");
+        assert!(!tmp.path().join(format!("{TMP_PREFIX}{share}")).exists());
+
+        // grace over: closed, swept; the share stays
+        let p = store.drop_path(t);
+        let mut m = store.drop_info(t).unwrap();
+        m.first_upload = Some(now_secs() - 1801);
+        fs::write(&p, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(store.drop_info(t).is_none());
+        assert_eq!(store.claim_drop(t).unwrap_err(), ClaimError::NotFound);
+        assert!(store.load(share).is_some());
+
+        // the creator's delete token deletes the share
+        assert_eq!(store.delete(share, "x"), Err(DeleteError::Forbidden));
+        assert_eq!(store.delete(share, &d.delete_token), Ok(()));
+    }
+
+    #[test]
+    fn drop_grace_outlasts_expiry_and_delete_closes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path()).unwrap();
+        let d = mk_drop(&store, 100, 10);
+        let t = &d.upload_token;
+        upload(&store, t, &[("a", b"1")]).unwrap();
+        // past the link's own expiry, still inside the grace period
+        let p = store.drop_path(t);
+        let mut m = store.drop_info(t).unwrap();
+        m.expires_at = now_secs() - 1;
+        fs::write(&p, serde_json::to_vec(&m).unwrap()).unwrap();
+        upload(&store, t, &[("b", b"2")]).unwrap();
+        // deleting the share closes the link
+        store.delete(&d.meta.share_token, &d.delete_token).unwrap();
+        assert_eq!(store.claim_drop(t).unwrap_err(), ClaimError::NotFound);
+        assert!(store.load(&d.meta.share_token).is_none());
+    }
+
+    #[test]
+    fn drop_cancel_and_expiry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path()).unwrap();
+        let d = store
+            .create_drop(
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                Duration::from_secs(1800),
+                10,
+                5,
+            )
+            .unwrap();
+        assert_eq!(
+            store.cancel_drop(&d.upload_token, "wrong"),
+            Err(DeleteError::Forbidden)
+        );
+        assert_eq!(store.cancel_drop(&d.upload_token, &d.delete_token), Ok(()));
+        assert_eq!(
+            store.claim_drop(&d.upload_token).unwrap_err(),
+            ClaimError::NotFound
+        );
+
+        let d = store
+            .create_drop(
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                Duration::from_secs(1800),
+                10,
+                5,
+            )
+            .unwrap();
+        let p = store.drop_path(&d.upload_token);
+        let mut m = d.meta.clone();
+        m.expires_at = now_secs() - 1;
+        fs::write(&p, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(store.drop_info(&d.upload_token).is_none());
+        assert_eq!(
+            store.claim_drop(&d.upload_token).unwrap_err(),
+            ClaimError::NotFound
+        );
+        // the expired claim attempt removed it; a fresh expired one is swept
+        let d = store
+            .create_drop(
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                Duration::from_secs(1800),
+                10,
+                5,
+            )
+            .unwrap();
+        let p = store.drop_path(&d.upload_token);
+        fs::write(&p, serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(store.sweep(), 1);
+        assert!(!p.exists());
+        assert!(store.claim_drop("../../etc/passwd").is_err());
     }
 
     #[test]

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Upload files</title>
+<style>
+:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:640px;margin:0 auto;padding:32px 16px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+#zone{border:2px dashed var(--line);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+#zone.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
+#zone strong{display:block;font-size:16px}
+#zone span{color:var(--muted);font-size:13px}
+ul{list-style:none;padding:0;margin:12px 0 0;max-height:240px;overflow:auto}
+li{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid var(--line);font-size:14px;word-break:break-all}
+li span{color:var(--muted);white-space:nowrap}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
+button{font:inherit;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.plain{background:transparent;color:var(--accent);padding:8px 4px}
+progress{flex:1;min-width:120px}
+#msg{margin-top:12px;min-height:1.5em}
+#msg.ok{color:var(--ok)}#msg.err{color:var(--err)}
+h2{font-size:15px;margin:20px 0 0}
+#done li span{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Upload files</h1>
+<p class="sub" id="info"></p>
+<div class="card" id="card">
+  <div id="zone" tabindex="0" role="button" aria-label="Choose files">
+    <strong>Drop files or a folder here</strong>
+    <span>or click to choose files</span>
+  </div>
+  <input type="file" id="pick" multiple hidden>
+  <input type="file" id="pickDir" webkitdirectory hidden>
+  <ul id="list"></ul>
+  <div class="row">
+    <button id="send" disabled>Upload</button>
+    <button id="dir" class="plain" type="button">Choose folder&hellip;</button>
+    <button id="clear" class="plain" type="button" hidden>Clear</button>
+    <progress id="prog" max="1" value="0" hidden></progress>
+  </div>
+  <div id="msg" role="status"></div>
+  <div id="doneBox" hidden>
+    <h2>Uploaded</h2>
+    <ul id="done"></ul>
+  </div>
+</div>
+</main>
+<script>
+"use strict";
+const CONF = /*CONFIG*/{};
+const $ = (id) => document.getElementById(id);
+const human = (n) => {
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return i ? n.toFixed(1) + " " + u[i] : n + " B";
+};
+const when = (t) => new Date(t * 1000).toLocaleString();
+const mins = Math.round((CONF.graceSeconds || 0) / 60);
+let picked = [];                       // [{file, path}]
+let uploaded = CONF.uploaded || [];    // [{path, size}] already in the share
+let closesAt = CONF.closesAt;
+let used = CONF.used;
+
+const usedBytes = () => uploaded.reduce((a, f) => a + f.size, 0);
+
+function info() {
+  const left = "Up to " + CONF.maxFiles + " file(s), " + human(CONF.maxSize) + " in total. ";
+  $("info").textContent = used
+    ? left + "You can add more files until " + when(closesAt) + ". Files already uploaded can't be replaced."
+    : left + "This link works until " + when(closesAt) + ". After the first upload you have " + mins +
+      " minutes to add more files; then it closes.";
+}
+
+function msg(text, cls) { $("msg").textContent = text; $("msg").className = cls || ""; }
+
+function row(path, size) {
+  const li = document.createElement("li");
+  li.textContent = path;
+  const s = document.createElement("span");
+  s.textContent = human(size);
+  li.append(s);
+  return li;
+}
+
+function renderDone() {
+  $("done").replaceChildren(...uploaded.map((f) => row(f.path, f.size)));
+  $("doneBox").hidden = !uploaded.length;
+}
+
+function render() {
+  $("list").replaceChildren(...picked.map((p) => row(p.path, p.file.size)));
+  const total = picked.reduce((a, p) => a + p.file.size, 0);
+  const names = new Set(uploaded.map((f) => f.path));
+  $("clear").hidden = !picked.length;
+  let problem = "";
+  const dup = picked.find((p) => names.has(p.path));
+  if (dup) problem = dup.path + " was already uploaded.";
+  else if (picked.length + uploaded.length > CONF.maxFiles) problem = "Too many files (limit " + CONF.maxFiles + " in total).";
+  else if (total + usedBytes() > CONF.maxSize) problem = "Too large: " + human(total + usedBytes()) + " in total (limit " + human(CONF.maxSize) + ").";
+  $("send").disabled = !picked.length || !!problem;
+  msg(problem || (picked.length ? picked.length + " file(s), " + human(total) : ""), problem ? "err" : "");
+}
+
+function add(list, relative) {
+  for (const f of list) {
+    const path = (relative && f.webkitRelativePath) || f.name;
+    picked = picked.filter((p) => p.path !== path);
+    picked.push({ file: f, path });
+  }
+  render();
+}
+
+async function walk(entry, prefix, out) {
+  if (entry.isFile) {
+    out.push(await new Promise((res, rej) => entry.file((f) => res({ file: f, path: prefix + f.name }), rej)));
+    return;
+  }
+  const reader = entry.createReader();
+  let batch;
+  do {
+    batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+    for (const e of batch) await walk(e, prefix + entry.name + "/", out);
+  } while (batch.length);
+}
+
+const zone = $("zone");
+zone.addEventListener("click", () => $("pick").click());
+zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("pick").click(); } });
+$("dir").addEventListener("click", () => $("pickDir").click());
+$("pick").addEventListener("change", (e) => { add(e.target.files, false); e.target.value = ""; });
+$("pickDir").addEventListener("change", (e) => { add(e.target.files, true); e.target.value = ""; });
+zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+zone.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  zone.classList.remove("over");
+  const entries = [...(e.dataTransfer.items || [])].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.length) { add(e.dataTransfer.files, false); return; }
+  const out = [];
+  for (const en of entries) await walk(en, "", out);
+  for (const o of out) { picked = picked.filter((p) => p.path !== o.path); picked.push(o); }
+  render();
+});
+$("clear").addEventListener("click", () => { picked = []; render(); });
+
+function closed() {
+  zone.hidden = true; $("send").hidden = true; $("dir").hidden = true; $("clear").hidden = true;
+  $("list").replaceChildren();
+}
+
+$("send").addEventListener("click", () => {
+  const fd = new FormData();
+  for (const p of picked) fd.append("file", p.file, p.path);
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", location.pathname);
+  const prog = $("prog");
+  prog.hidden = false; prog.value = 0;
+  $("send").disabled = true; $("clear").hidden = true;
+  msg("Uploading …");
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) prog.value = e.loaded / e.total; };
+  xhr.onload = () => {
+    prog.hidden = true;
+    if (xhr.status === 201) {
+      let r = {};
+      try { r = JSON.parse(xhr.responseText); } catch (_) {}
+      uploaded = uploaded.concat(r.files || []);
+      used = true;
+      if (r.closes_at_unix) closesAt = r.closes_at_unix;
+      picked = [];
+      renderDone(); render(); info();
+      msg("Uploaded " + (r.files || []).length + " file(s), " + human(r.total || 0) + ". You can add more until " + when(closesAt) + ".", "ok");
+    } else {
+      if (xhr.status === 404) closed();
+      else { $("send").disabled = false; $("clear").hidden = false; }
+      msg("Upload failed: " + (xhr.responseText || xhr.statusText).trim(), "err");
+    }
+  };
+  xhr.onerror = () => {
+    prog.hidden = true;
+    msg("Upload failed: network error.", "err");
+    $("send").disabled = false; $("clear").hidden = false;
+  };
+  xhr.send(fd);
+});
+
+info(); renderDone(); render();
+// Close the form when the grace period runs out while the page is open.
+setInterval(() => { if (Date.now() / 1000 >= closesAt && !zone.hidden) { closed(); msg("This upload link has closed.", "err"); } }, 15000);
+</script>
+</body>
+</html>

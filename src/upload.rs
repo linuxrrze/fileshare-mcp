@@ -50,7 +50,7 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 #[allow(clippy::result_large_err)] // only on the cold rejection path
-fn check_upload_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
+pub fn check_upload_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
     match &cfg.upload_token {
         None => Ok(()),
         Some(want) if bearer(headers).is_some_and(|t| ct_eq(t, want)) => Ok(()),
@@ -128,7 +128,7 @@ pub fn build_response(cfg: &Config, c: &Created) -> UploadResponse {
     }
 }
 
-fn upload_error(e: UploadError) -> Response {
+pub fn upload_error(e: UploadError) -> Response {
     match e {
         UploadError::Rejected(m) => (StatusCode::BAD_REQUEST, format!("{m}\n")).into_response(),
         UploadError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, format!("{e}\n")).into_response(),
@@ -188,7 +188,7 @@ const MAX_TEXT_FIELD: u64 = 1024;
 const EXTRA_PARTS: usize = 16;
 
 #[allow(clippy::result_large_err)] // only on the cold rejection path
-fn upload_slot(state: &Shared) -> Result<OwnedSemaphorePermit, Response> {
+pub fn upload_slot(state: &Shared) -> Result<OwnedSemaphorePermit, Response> {
     state.upload_slots.clone().try_acquire_owned().map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -308,6 +308,12 @@ fn multipart_error(e: multer::Error) -> UploadError {
     use multer::Error as E;
     match e {
         E::StreamSizeExceeded { .. } => UploadError::TooLarge,
+        // A file part over its limit is an over-quota upload.
+        E::FieldSizeExceeded { field_name, .. }
+            if matches!(field_name.as_deref(), Some("file" | "files" | "file[]")) =>
+        {
+            UploadError::TooLarge
+        }
         E::FieldSizeExceeded { field_name, .. } => UploadError::Rejected(format!(
             "multipart field {:?} too large",
             field_name.unwrap_or_default()
@@ -340,6 +346,120 @@ fn respond(cfg: &Config, c: &Created, text: bool) -> Response {
     }
 }
 
+/// Boundary of a `multipart/form-data` request.
+#[allow(clippy::result_large_err)] // only on the cold rejection path
+pub fn multipart_boundary(headers: &HeaderMap) -> Result<String, Response> {
+    match headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(multer::parse_boundary)
+    {
+        Some(Ok(b)) => Ok(b),
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            "expected Content-Type: multipart/form-data with a boundary\n",
+        )
+            .into_response()),
+    }
+}
+
+/// Text fields of a multipart upload.
+#[derive(Default)]
+pub struct Fields {
+    pub expires: Option<String>,
+    pub unpack: Option<bool>,
+}
+
+/// Stream a multipart body's `file` parts into `st` (whose quota caps the
+/// file bytes) and return its text fields. Bounded like every upload path:
+/// part count, part headers, text field size, idle timeout.
+pub async fn receive_multipart(
+    cfg: &Config,
+    boundary: String,
+    body: Body,
+    st: &mut Staging,
+    max_bytes: u64,
+    max_files: usize,
+) -> Result<Fields, UploadError> {
+    let max_parts = max_files.saturating_add(EXTRA_PARTS);
+    // File bytes are capped by the quota (charge); this bounds the rest:
+    // part headers and small fields, for at most `max_parts` parts.
+    let whole =
+        max_bytes.saturating_add(max_parts as u64 * (MAX_PART_HEADER + MAX_TEXT_FIELD + 64));
+    let limits = multer::SizeLimit::new()
+        .whole_stream(whole)
+        .per_field(MAX_TEXT_FIELD)
+        .for_field("file", max_bytes)
+        .for_field("files", max_bytes)
+        .for_field("file[]", max_bytes);
+    let mut guard = HeaderGuard::new(&boundary);
+    let stream = idle_timeout(body, cfg.upload_idle_timeout).map(move |chunk| {
+        let chunk = chunk?;
+        guard.feed(&chunk)?;
+        Ok::<_, io::Error>(chunk)
+    });
+    let mut mp = multer::Multipart::with_constraints(
+        stream,
+        boundary,
+        multer::Constraints::new().size_limit(limits),
+    );
+    let mut fields = Fields::default();
+    let mut parts = 0usize;
+    while let Some(mut field) = mp.next_field().await.map_err(multipart_error)? {
+        parts += 1;
+        if parts > max_parts {
+            return Err(UploadError::Rejected(format!(
+                "too many multipart parts (limit {max_parts})"
+            )));
+        }
+        match field.name().unwrap_or("") {
+            "expires" => fields.expires = Some(field.text().await.map_err(multipart_error)?),
+            "unpack" => fields.unpack = parse_bool(&field.text().await.map_err(multipart_error)?),
+            "file" | "files" | "file[]" => {
+                let raw = field.file_name().unwrap_or("").to_string();
+                let rel = sanitize_path(&raw)
+                    .ok_or_else(|| UploadError::Rejected(format!("invalid file name {raw:?}")))?;
+                let dest = st.prepare(&rel)?;
+                let mut out = tokio::fs::File::create(&dest).await?;
+                let mut size = 0u64;
+                while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+                    st.charge(chunk.len() as u64)?;
+                    out.write_all(&chunk).await?;
+                    size += chunk.len() as u64;
+                }
+                out.flush().await?;
+                st.finish_file(&rel, size);
+            }
+            // Unknown fields are skipped (multer drains them, capped
+            // at MAX_TEXT_FIELD).
+            _ => {}
+        }
+    }
+    Ok(fields)
+}
+
+/// Stream a raw request body into `st` as the file `rel` (already sanitised).
+pub async fn receive_raw(
+    cfg: &Config,
+    body: Body,
+    st: &mut Staging,
+    rel: &str,
+) -> Result<(), UploadError> {
+    let dest = st.prepare(rel)?;
+    let mut out = tokio::fs::File::create(&dest).await?;
+    let mut size = 0u64;
+    let mut stream = std::pin::pin!(idle_timeout(body, cfg.upload_idle_timeout));
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| UploadError::Rejected(format!("upload interrupted: {e}")))?;
+        st.charge(chunk.len() as u64)?;
+        out.write_all(&chunk).await?;
+        size += chunk.len() as u64;
+    }
+    out.flush().await?;
+    st.finish_file(rel, size);
+    Ok(())
+}
+
 /// `POST /api/upload` (multipart): `file` (repeatable; filename may carry a
 /// relative path), optional `expires`, `unpack`. JSON reply, `?format=text`
 /// for just the URL.
@@ -353,96 +473,40 @@ async fn upload_multipart(
     if let Err(r) = check_upload_auth(&state.cfg, &headers) {
         return r;
     }
-    let boundary = match headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(multer::parse_boundary)
-    {
-        Some(Ok(b)) => b,
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                "expected Content-Type: multipart/form-data with a boundary\n",
-            )
-                .into_response();
-        }
+    let boundary = match multipart_boundary(&headers) {
+        Ok(b) => b,
+        Err(r) => return r,
     };
     let _slot = match upload_slot(&state) {
         Ok(p) => p,
         Err(r) => return r,
     };
     let cfg = &state.cfg;
-    let max_parts = cfg.max_files.saturating_add(EXTRA_PARTS);
-    // File bytes are capped by the quota (charge); this bounds the rest:
-    // part headers and small fields, for at most `max_parts` parts.
-    let whole = cfg
-        .max_upload
-        .saturating_add(max_parts as u64 * (MAX_PART_HEADER + MAX_TEXT_FIELD + 64));
-    let limits = multer::SizeLimit::new()
-        .whole_stream(whole)
-        .per_field(MAX_TEXT_FIELD)
-        .for_field("file", cfg.max_upload)
-        .for_field("files", cfg.max_upload)
-        .for_field("file[]", cfg.max_upload);
-    let mut guard = HeaderGuard::new(&boundary);
-    let stream = idle_timeout(body, cfg.upload_idle_timeout).map(move |chunk| {
-        let chunk = chunk?;
-        guard.feed(&chunk)?;
-        Ok::<_, io::Error>(chunk)
-    });
-    let mut mp = multer::Multipart::with_constraints(
-        stream,
-        boundary,
-        multer::Constraints::new().size_limit(limits),
-    );
-
     let mut st = match state.store.begin(cfg.max_upload, cfg.max_files) {
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
-    let mut expires = q.expires.clone();
-    let mut unpack = q.unpack.as_deref().and_then(parse_bool);
-
-    let result: Result<(), UploadError> = async {
-        let mut parts = 0usize;
-        while let Some(mut field) = mp.next_field().await.map_err(multipart_error)? {
-            parts += 1;
-            if parts > max_parts {
-                return Err(UploadError::Rejected(format!(
-                    "too many multipart parts (limit {max_parts})"
-                )));
-            }
-            match field.name().unwrap_or("") {
-                "expires" => expires = Some(field.text().await.map_err(multipart_error)?),
-                "unpack" => unpack = parse_bool(&field.text().await.map_err(multipart_error)?),
-                "file" | "files" | "file[]" => {
-                    let raw = field.file_name().unwrap_or("").to_string();
-                    let rel = sanitize_path(&raw).ok_or_else(|| {
-                        UploadError::Rejected(format!("invalid file name {raw:?}"))
-                    })?;
-                    let dest = st.prepare(&rel)?;
-                    let mut out = tokio::fs::File::create(&dest).await?;
-                    let mut size = 0u64;
-                    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
-                        st.charge(chunk.len() as u64)?;
-                        out.write_all(&chunk).await?;
-                        size += chunk.len() as u64;
-                    }
-                    out.flush().await?;
-                    st.finish_file(&rel, size);
-                }
-                // Unknown fields are skipped (multer drains them, capped
-                // at MAX_TEXT_FIELD).
-                _ => {}
-            }
+    let fields = match receive_multipart(
+        cfg,
+        boundary,
+        body,
+        &mut st,
+        cfg.max_upload,
+        cfg.max_files,
+    )
+    .await
+    {
+        Ok(f) => f,
+        Err(e) => {
+            state.store.abort(st);
+            return upload_error(e);
         }
-        Ok(())
-    }
-    .await;
-    if let Err(e) = result {
-        state.store.abort(st);
-        return upload_error(e);
-    }
+    };
+    // Form fields override the query string.
+    let expires = fields.expires.or(q.expires.clone());
+    let unpack = fields
+        .unpack
+        .or_else(|| q.unpack.as_deref().and_then(parse_bool));
     let ttl = match ttl(&state.cfg, expires.as_deref()) {
         Ok(t) => t,
         Err(m) => {
@@ -493,24 +557,7 @@ async fn upload_put(
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
-    let result: Result<(), UploadError> = async {
-        let dest = st.prepare(&rel)?;
-        let mut out = tokio::fs::File::create(&dest).await?;
-        let mut size = 0u64;
-        let mut stream = std::pin::pin!(idle_timeout(body, state.cfg.upload_idle_timeout));
-        while let Some(chunk) = stream.next().await {
-            let chunk =
-                chunk.map_err(|e| UploadError::Rejected(format!("upload interrupted: {e}")))?;
-            st.charge(chunk.len() as u64)?;
-            out.write_all(&chunk).await?;
-            size += chunk.len() as u64;
-        }
-        out.flush().await?;
-        st.finish_file(&rel, size);
-        Ok(())
-    }
-    .await;
-    if let Err(e) = result {
+    if let Err(e) = receive_raw(&state.cfg, body, &mut st, &rel).await {
         state.store.abort(st);
         return upload_error(e);
     }
