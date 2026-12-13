@@ -49,5 +49,13 @@ image from this repo's source and pushes it to
   (for rollback) and `:latest`, and records the base image digest. Other
   branches get the same build, tests and scan, published only as
   `:branch-<name>` (e.g. `:branch-feature-users`) for test deployments.
+- **Base image:** the build uses exactly the `rust:alpine` digest the
+  check step looked up (`--build-context` pins the `FROM` to it), so the
+  recorded digest is the one in the image.
+- **Permissions:** the build job can read the repo and push images; only a
+  separate small job on `main` (`record`) may push the digest commit. The
+  checkout action is pinned to a commit, and values from outside (the
+  registry's digest, the tag) reach shell steps through environment
+  variables, checked first.
 - **Trivy:** scans the crates that `cargo auditable` embeds in the binary.
   Accept findings in `.trivyignore`, with a reason for each.

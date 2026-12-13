@@ -2,3 +2,6 @@ target/
 .git/
 .github/
 docs/
+.env
+docker-compose.yml
+fs/

@@ -77,5 +77,5 @@ if [ "$STATUS" = 401 ]; then
 fi
 
 DIGEST=$(printf '%s\n' "$HDRS" | header docker-content-digest)
-[[ "$DIGEST" == sha256:* ]] || { echo "base-digest: no Docker-Content-Digest for $BASE ($URL)" >&2; exit 1; }
+[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "base-digest: no Docker-Content-Digest for $BASE ($URL)" >&2; exit 1; }
 echo "$DIGEST"

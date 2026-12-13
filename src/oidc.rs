@@ -219,7 +219,18 @@ impl IntoResponse for LoginError {
              <p>{}</p><p><a href=\"/\">Back</a></p>",
             crate::serve::esc(&self.msg)
         );
-        (self.status, Html(body)).into_response()
+        (
+            self.status,
+            [
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+                (
+                    axum::http::header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+                ),
+            ],
+            Html(body),
+        )
+            .into_response()
     }
 }
 

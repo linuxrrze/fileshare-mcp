@@ -24,17 +24,21 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::upload::ct_eq;
+
 pub const TOKEN_LEN: usize = 26;
 const TMP_PREFIX: &str = ".tmp-";
 const DROP_PREFIX: &str = ".drop-";
 const CLAIM_PREFIX: &str = ".dropclaim-";
+/// Marks a claimed link to close once its running upload is done.
+const CLOSING_PREFIX: &str = ".dropclosing-";
 const DROP_SUFFIX: &str = ".json";
 /// Max length of one stored path (bytes) and of one path component.
 const MAX_PATH_LEN: usize = 1024;
@@ -69,8 +73,19 @@ pub const MAX_DESCRIPTION: usize = 200;
 /// A description as stored: one line (control characters become spaces,
 /// runs of whitespace collapse), trimmed, at most [`MAX_DESCRIPTION`]
 /// characters; empty means none.
+/// Characters that change how text around them is shown without being
+/// visible themselves: text-direction controls (`invoice<RLO>fdp.exe` shows
+/// as `invoiceexe.pdf`) and zero-width characters. Joiners used by
+/// scripts and emoji (U+200C, U+200D) are fine.
+pub fn deceptive(c: char) -> bool {
+    matches!(c,
+        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
 pub fn clean_description(s: Option<&str>) -> Option<String> {
-    let one_line: String = s?
+    let s: String = s?.chars().filter(|&c| !deceptive(c)).collect();
+    let one_line: String = s
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
@@ -235,7 +250,7 @@ pub fn sanitize_path(p: &str) -> Option<String> {
     if p.is_empty() || p.starts_with('/') || p.contains('\\') || p.len() > MAX_PATH_LEN {
         return None;
     }
-    if p.chars().any(|c| c.is_control()) {
+    if p.chars().any(|c| c.is_control() || deceptive(c)) {
         return None;
     }
     let mut parts = Vec::new();
@@ -315,6 +330,22 @@ impl Staging {
         if self.existing.contains(rel) {
             return Err(UploadError::Rejected(format!(
                 "{rel} was already uploaded and can't be replaced"
+            )));
+        }
+        // A file where the share has a folder, or a folder where it has a
+        // file: moving it in would fail halfway (upload links).
+        let dir_prefix = format!("{rel}/");
+        let parent_is_file = rel
+            .match_indices('/')
+            .any(|(i, _)| self.existing.contains(&rel[..i]));
+        let is_existing_dir = self
+            .existing
+            .range(dir_prefix.clone()..)
+            .next()
+            .is_some_and(|e| e.starts_with(&dir_prefix));
+        if parent_is_file || is_existing_dir {
+            return Err(UploadError::Rejected(format!(
+                "{rel} clashes with a file or folder already uploaded"
             )));
         }
         if !self.files.contains_key(rel) && self.files.len() + self.existing.len() >= self.max_files
@@ -624,9 +655,11 @@ impl Store {
 
     pub fn delete(&self, token: &str, delete_token: &str) -> Result<(), DeleteError> {
         let meta = self.load(token).ok_or(DeleteError::NotFound)?;
-        if hash_hex(delete_token) != meta.delete_token_hash {
+        if !ct_eq(&hash_hex(delete_token), &meta.delete_token_hash) {
             return Err(DeleteError::Forbidden);
         }
+        // Not while an upload link's files are being moved in.
+        let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
         fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)?;
         if let Some(uid) = &meta.owner {
             self.index_remove(uid, OwnedKind::Share, token);
@@ -636,6 +669,10 @@ impl Store {
 
     fn drop_path(&self, token: &str) -> PathBuf {
         self.root.join(format!("{DROP_PREFIX}{token}{DROP_SUFFIX}"))
+    }
+    fn closing_path(&self, token: &str) -> PathBuf {
+        self.root
+            .join(format!("{CLOSING_PREFIX}{token}{DROP_SUFFIX}"))
     }
     fn claim_path(&self, token: &str) -> PathBuf {
         self.root
@@ -766,12 +803,57 @@ impl Store {
         }
     }
 
-    /// Give a claim back after a failed upload, so the link can be retried.
+    /// Give a claim back after an upload, so the link can be used again --
+    /// unless it was closed while the upload ran: then it closes now.
     pub fn release_drop(&self, c: Claim) {
-        let _ = fs::rename(
-            self.claim_path(&c.upload_token),
-            self.drop_path(&c.upload_token),
-        );
+        let t = &c.upload_token;
+        if self.closing_path(t).exists() {
+            let _ = fs::remove_file(self.claim_path(t));
+            let _ = fs::remove_file(self.closing_path(t));
+            if let Some(uid) = &c.meta.owner {
+                self.index_remove(uid, OwnedKind::Link, t);
+            }
+            return;
+        }
+        let _ = fs::rename(self.claim_path(t), self.drop_path(t));
+    }
+
+    /// Close an upload link if `allowed` accepts it. An open link is removed
+    /// at once; one with an upload running closes when that upload is done
+    /// (its files stay, like those of earlier uploads).
+    fn close_drop(
+        &self,
+        token: &str,
+        allowed: impl Fn(&DropMeta) -> Result<(), DeleteError>,
+    ) -> Result<(), DeleteError> {
+        if !valid_token(token) {
+            return Err(DeleteError::NotFound);
+        }
+        let now = now_secs();
+        if let Some(meta) = Self::read_drop(&self.drop_path(token)).filter(|m| !m.is_closed(now)) {
+            allowed(&meta)?;
+            if fs::remove_file(self.drop_path(token)).is_ok() {
+                if let Some(uid) = &meta.owner {
+                    self.index_remove(uid, OwnedKind::Link, token);
+                }
+                return Ok(());
+            }
+            // Claimed in the meantime: close it as a running upload below.
+        }
+        let meta = Self::read_drop(&self.claim_path(token))
+            .filter(|m| !m.is_closed(now) && !self.closing_path(token).exists())
+            .ok_or(DeleteError::NotFound)?;
+        allowed(&meta)?;
+        fs::write(self.closing_path(token), b"").map_err(|_| DeleteError::NotFound)?;
+        // The upload may have ended just before the mark was written: then
+        // the link is open again, close it directly.
+        if !self.claim_path(token).exists() && fs::remove_file(self.drop_path(token)).is_ok() {
+            let _ = fs::remove_file(self.closing_path(token));
+            if let Some(uid) = &meta.owner {
+                self.index_remove(uid, OwnedKind::Link, token);
+            }
+        }
+        Ok(())
     }
 
     /// Staging area for the claimed drop's share, with the drop's limits;
@@ -862,17 +944,35 @@ impl Store {
             return Err(UploadError::Rejected("no files uploaded".into()));
         }
         let share = self.root.join(&st.token);
+        let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // All or nothing: what was moved in (files, new folders) is undone
+        // when a later step fails, so a failed upload leaves no files behind
+        // that the link's limits don't count.
+        let mut moved: Vec<PathBuf> = Vec::new();
+        let mut new_dirs: Vec<PathBuf> = Vec::new();
         let res = (|| -> io::Result<()> {
-            let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut meta = self
                 .read_meta(&st.token)
                 .ok_or_else(|| io::Error::other("drop share has no metadata"))?;
             for (path, size) in &st.files {
                 let dest = share.join("files").join(path);
+                if fs::symlink_metadata(&dest).is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("{path} is already in the share"),
+                    ));
+                }
                 if let Some(parent) = dest.parent() {
+                    let missing: Vec<PathBuf> = parent
+                        .ancestors()
+                        .take_while(|d| fs::symlink_metadata(d).is_err())
+                        .map(Path::to_path_buf)
+                        .collect();
                     fs::create_dir_all(parent)?;
+                    new_dirs.extend(missing);
                 }
                 fs::rename(st.dir.join("files").join(path), &dest)?;
+                moved.push(dest);
                 meta.files.push(FileEntry {
                     path: path.clone(),
                     size: *size,
@@ -884,21 +984,30 @@ impl Store {
             fs::write(&tmp, serde_json::to_vec_pretty(&meta)?)?;
             fs::rename(&tmp, share.join("meta.json"))
         })();
+        if res.is_err() {
+            for f in &moved {
+                let _ = fs::remove_file(f);
+            }
+            // Deepest first (ancestors() lists the deepest first per file).
+            new_dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+            for d in &new_dirs {
+                let _ = fs::remove_dir(d);
+            }
+        }
+        drop(_meta);
         self.abort(st);
         res.map_err(UploadError::from)
     }
 
     /// Cancel an open drop (creator's delete token).
     pub fn cancel_drop(&self, token: &str, delete_token: &str) -> Result<(), DeleteError> {
-        let meta = self.drop_info(token).ok_or(DeleteError::NotFound)?;
-        if hash_hex(delete_token) != meta.delete_token_hash {
-            return Err(DeleteError::Forbidden);
-        }
-        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)?;
-        if let Some(uid) = &meta.owner {
-            self.index_remove(uid, OwnedKind::Link, token);
-        }
-        Ok(())
+        self.close_drop(token, |meta| {
+            if ct_eq(&hash_hex(delete_token), &meta.delete_token_hash) {
+                Ok(())
+            } else {
+                Err(DeleteError::Forbidden)
+            }
+        })
     }
 
     /// Remove expired shares and abandoned uploads. Returns the number removed.
@@ -923,6 +1032,17 @@ impl Store {
                     .filter(|t| valid_token(t))
                     .is_some()
             };
+            if let Some(t) = name
+                .strip_prefix(CLOSING_PREFIX)
+                .and_then(|r| r.strip_suffix(DROP_SUFFIX))
+                .filter(|t| valid_token(t))
+            {
+                // The upload it waited for is over (or died with the process).
+                if !self.claim_path(t).exists() && fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+                continue;
+            }
             if drop_token(DROP_PREFIX) || drop_token(CLAIM_PREFIX) {
                 let stale = if name.starts_with(DROP_PREFIX) {
                     match Self::read_drop(&path) {
@@ -1098,6 +1218,7 @@ impl Store {
                 .and_then(|r| r.strip_suffix(DROP_SUFFIX))
                 .filter(|t| valid_token(t))
                 && let Some(m) = Self::read_drop(&e.path()).filter(|m| !m.is_closed(now))
+                && !self.closing_path(t).exists()
             {
                 out.links.push((t.to_string(), m));
             }
@@ -1116,6 +1237,7 @@ impl Store {
             // Someone else's share: indistinguishable from a missing one.
             return Err(DeleteError::NotFound);
         }
+        let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
         fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)?;
         if let Some(uid) = &meta.owner {
             self.index_remove(uid, OwnedKind::Share, token);
@@ -1123,9 +1245,6 @@ impl Store {
         Ok(())
     }
 
-    /// Close an upload link as its owner (or an admin). Files already
-    /// uploaded stay. A link with an upload running can't be closed (`Busy`
-    /// would be racy to honour): that is reported as not found.
     /// Change a live share's description (its owner, or an admin). Unknown,
     /// expired and other users' shares are all `NotFound`.
     pub fn set_description_as(
@@ -1153,16 +1272,16 @@ impl Store {
         Ok(meta.description)
     }
 
+    /// Close an upload link as its owner (or an admin). Files already
+    /// uploaded stay; a running upload finishes first.
     pub fn cancel_drop_as(&self, token: &str, actor: Actor) -> Result<(), DeleteError> {
-        let meta = self.drop_info(token).ok_or(DeleteError::NotFound)?;
-        if !actor.may(meta.owner.as_deref()) {
-            return Err(DeleteError::NotFound);
-        }
-        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)?;
-        if let Some(uid) = &meta.owner {
-            self.index_remove(uid, OwnedKind::Link, token);
-        }
-        Ok(())
+        self.close_drop(token, |meta| {
+            if actor.may(meta.owner.as_deref()) {
+                Ok(())
+            } else {
+                Err(DeleteError::NotFound)
+            }
+        })
     }
 
     /// Drop ownership index entries whose share or link is gone.
@@ -1213,6 +1332,13 @@ mod tests {
         // cut at the limit: no trailing space left over
         let s = format!("{} b", "a".repeat(199));
         assert_eq!(c(Some(&s)).unwrap(), "a".repeat(199));
+        // direction overrides and zero-width characters are dropped
+        assert_eq!(
+            c(Some("bill\u{202E}fdp.exe\u{FEFF}")).as_deref(),
+            Some("billfdp.exe")
+        );
+        // emoji joiners stay
+        assert_eq!(c(Some("👩\u{200D}💻")).as_deref(), Some("👩\u{200D}💻"));
     }
 
     use super::*;
@@ -1246,6 +1372,8 @@ mod tests {
             "a\u{0}b",
             "./",
             "a/\n",
+            "invoice\u{202E}fdp.exe",
+            "a\u{200B}b",
         ] {
             assert_eq!(sanitize_path(bad), None, "{bad:?}");
         }

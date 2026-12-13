@@ -207,13 +207,32 @@ fn principal(st: &Shared, req: &Request) -> Result<Option<Principal>, Response> 
     let c = cookies(&st.cfg.public_url);
     Ok(cookie(h, c.session)
         .and_then(|v| st.users.session(v))
-        .filter(|s| policy.may_login(&s.groups))
-        .map(|s| Principal {
-            roles: policy.roles(&s.groups),
+        .map(|s| {
+            // Like tokens, sessions act with the groups of the user's latest
+            // login: a login elsewhere with fewer groups takes effect here too.
+            let groups = st
+                .users
+                .user(&s.uid)
+                .map_or_else(|| s.groups.clone(), |u| u.groups);
+            (s, groups)
+        })
+        .filter(|(_, groups)| policy.may_login(groups))
+        .map(|(s, groups)| Principal {
+            roles: policy.roles(&groups),
             uid: s.uid,
             name: s.name,
             via: Via::Session,
         }))
+}
+
+/// A request from a web page of another origin (`Origin` present and not
+/// `PUBLIC_URL`, including `null` from sandboxed shares). Scripts and agents
+/// send no `Origin`.
+fn foreign_origin(st: &Shared, h: &HeaderMap) -> bool {
+    h.get(axum::http::header::ORIGIN).is_some_and(|o| {
+        !o.to_str()
+            .is_ok_and(|o| o.eq_ignore_ascii_case(&st.cfg.public_url))
+    })
 }
 
 /// A state-changing cookie request is only accepted from the app's own
@@ -250,13 +269,17 @@ pub async fn layer(State(st): State<Shared>, mut req: Request, next: Next) -> Re
         Ok(u) => u,
         Err(r) => return r,
     };
-    if user.as_ref().is_some_and(|u| u.via == Via::Session)
-        && !safe_method(req.method())
-        && !same_origin(&st, req.headers())
+    // Cookie requests must prove they come from the app's own pages. Any
+    // other write from a foreign page is refused too: otherwise a website
+    // opened inside WRITE_ALLOWED_NETS could upload with its visitor's
+    // network access (a multipart POST needs no CORS preflight).
+    let session = user.as_ref().is_some_and(|u| u.via == Via::Session);
+    if !safe_method(req.method())
+        && (foreign_origin(&st, req.headers()) || (session && !same_origin(&st, req.headers())))
     {
         tracing::debug!(
             path = req.uri().path(),
-            "cookie request from a foreign origin refused"
+            "write request from a foreign origin refused"
         );
         return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
     }

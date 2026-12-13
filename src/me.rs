@@ -532,7 +532,12 @@ async fn create_token(
         Err(r) => return r,
     };
     let name = req.name.trim();
-    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+    if name.is_empty()
+        || name.chars().count() > 100
+        || name
+            .chars()
+            .any(|c| c.is_control() || crate::store::deceptive(c))
+    {
         return (
             StatusCode::BAD_REQUEST,
             "name: 1-100 printable characters\n",

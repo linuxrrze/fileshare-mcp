@@ -36,9 +36,10 @@ env:
   # stage is scratch) the last build used.
   BASE_DIGEST_FILE: .fileshare-base-digest
 
+# Least privilege: the build job may only read the repo (and push images);
+# only the small record-digest job on main can push a commit.
 permissions:
-  contents: write   # "Record ..." step pushes the version/digest bump
-  packages: write   # push to ghcr.io
+  contents: read
 
 # A newer push to the same branch supersedes a running branch build; main
 # builds always finish (they publish release tags and commit the digest).
@@ -51,10 +52,19 @@ jobs:
     # Deleting a branch is a push event too: nothing to build then.
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+    outputs:
+      digest: ${{ steps.base.outputs.digest }}
+      changed: ${{ steps.base.outputs.changed }}
     env:
       IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # Nothing here pushes to git: keep the token out of .git/config.
+          persist-credentials: false
 
       # The image version is the crate version: bump `version` in
       # Cargo.toml for a release; a rebuild re-publishes the same
@@ -86,6 +96,15 @@ jobs:
         run: |
           set -euo pipefail
           DIGEST=$(bash .github/scripts/base-digest.sh Dockerfile)
+          # It comes from a registry response and is used in later steps:
+          # accept nothing but a well-formed digest.
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected base image digest" >&2
+            exit 1
+          fi
+          # The build stage's base (first FROM that isn't scratch).
+          REF=$(awk 'toupper($1) == "FROM" && tolower($2) != "scratch" { print $2; exit }' Dockerfile)
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
           CURRENT=$(cat "$BASE_DIGEST_FILE" 2>/dev/null || echo none)
           echo "base image: current=$CURRENT latest=$DIGEST"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
@@ -95,16 +114,24 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The build uses exactly the base image whose digest was checked (and
+      # gets recorded): `--build-context` pins the FROM reference to it.
       - name: Build image
         if: github.event_name != 'schedule' || steps.base.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
         run: |
-          TAGS=(-t "$IMAGE:${{ steps.check.outputs.tag }}")
+          set -euo pipefail
+          TAGS=(-t "$IMAGE:$TAG")
           if [ "$IS_MAIN" = true ]; then
             TAGS+=(-t "$IMAGE:latest")
           fi
-          docker build --pull "${TAGS[@]}" \
+          docker buildx build --load "${TAGS[@]}" \
+            --build-context "$BASE_REF=docker-image://${BASE_REF%@*}@$BASE_DIGEST" \
             --label org.opencontainers.image.source=https://github.com/linuxrrze/fileshare-mcp \
-            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             .
 
       # Startup banner (image name + version, figlet style) as a thin layer
@@ -114,8 +141,10 @@ jobs:
       # banner text and the binary prints it on start.
       - name: Add startup banner
         if: github.event_name != 'schedule' || steps.base.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
         run: |
-          REFS=("$IMAGE:${{ steps.check.outputs.tag }}")
+          REFS=("$IMAGE:$TAG")
           if [ "$IS_MAIN" = true ]; then
             REFS+=("$IMAGE:latest")
           fi
@@ -126,38 +155,55 @@ jobs:
       # into .trivyignore (with a reason).
       - name: Security scan (Trivy)
         if: github.event_name != 'schedule' || steps.base.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
         run: |
           set -euo pipefail
           ARGS=()
           if [ -f .trivyignore ]; then
             ARGS+=(--ignorefile .trivyignore)
           fi
-          bash .github/scripts/trivy-scan.sh "$IMAGE:${{ steps.check.outputs.tag }}" "${ARGS[@]}"
+          bash .github/scripts/trivy-scan.sh "$IMAGE:$TAG" "${ARGS[@]}"
 
       - name: Push image
         if: github.event_name != 'schedule' || steps.base.outputs.changed == 'true'
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.check.outputs.tag }}
         run: |
           printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" \
             -u "$REGISTRY_USER" --password-stdin
-          docker push "$IMAGE:${{ steps.check.outputs.tag }}"
+          docker push "$IMAGE:$TAG"
           if [ "$IS_MAIN" != true ]; then
             exit 0   # branch builds: only the branch tag
           fi
           # Dated tag next to the moving version tag: a rebuild (push, base
           # update) re-publishes the same version tag, this keeps the
           # previous build pullable for a rollback.
-          DATED="$IMAGE:${{ steps.check.outputs.tag }}-$(date -u +%Y%m%d)"
-          docker tag "$IMAGE:${{ steps.check.outputs.tag }}" "$DATED"
+          DATED="$IMAGE:$TAG-$(date -u +%Y%m%d)"
+          docker tag "$IMAGE:$TAG" "$DATED"
           docker push "$DATED"
           docker push "$IMAGE:latest"
 
+  # The only part that writes to the repo, so the only one with
+  # `contents: write`: main, after a successful build and push.
+  record:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || needs.build.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the digest bump commit
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
       - name: Record base image digest
-        if: env.IS_MAIN == 'true' && (github.event_name != 'schedule' || steps.base.outputs.changed == 'true')
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
         run: |
-          echo "${{ steps.base.outputs.digest }}" > "$BASE_DIGEST_FILE"
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad digest" >&2; exit 1; }
+          echo "$DIGEST" > "$BASE_DIGEST_FILE"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add "$BASE_DIGEST_FILE"
@@ -167,7 +213,7 @@ jobs:
             echo "no digest change to record"
             exit 0
           fi
-          git commit -m "fileshare: rebuild on updated base image ${{ steps.base.outputs.digest }}"
+          git commit -m "fileshare: rebuild on updated base image $DIGEST"
           # Other workflows in this repo can push their own version-bump
           # commits around the same time -- retry with rebase on a
           # non-fast-forward push instead of failing outright.

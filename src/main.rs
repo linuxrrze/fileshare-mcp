@@ -25,13 +25,14 @@ use std::{
 use axum::{
     Router,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 
 use store::Store;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 #[derive(Clone)]
 pub struct Config {
@@ -51,6 +52,8 @@ pub struct Config {
     pub max_files: usize,
     /// Abort an upload whose body sends no data for this long.
     pub upload_idle_timeout: Duration,
+    /// Longest an upload may take in total (trickling uploads hold a slot).
+    pub upload_max_duration: Duration,
     /// Uploads processed at once; more get 503.
     pub max_concurrent_uploads: usize,
     /// Serve shares with `Content-Security-Policy: sandbox` (opaque origin
@@ -81,6 +84,12 @@ impl Config {
     /// Two hostnames configured: content and app are separate origins.
     pub fn split_hosts(&self) -> bool {
         self.public_host != self.content_host
+    }
+    /// Content on another host *name*, not only another port: browsers
+    /// keep cookies apart by name only, so a page on `app:8443` could set
+    /// the app's cookies.
+    pub fn split_hostnames(&self) -> bool {
+        host_name(&self.public_host) != host_name(&self.content_host)
     }
     pub fn share_url(&self, token: &str) -> String {
         format!("{}/s/{token}/", self.content_url)
@@ -139,6 +148,7 @@ impl Config {
             }
             .max(1) as usize,
             upload_idle_timeout: dur("UPLOAD_IDLE_TIMEOUT", "60s")?,
+            upload_max_duration: dur("UPLOAD_MAX_DURATION", "6h")?,
             max_concurrent_uploads: num("MAX_CONCURRENT_UPLOADS", 16)?.max(1) as usize,
             content_sandbox: match var("CONTENT_SANDBOX") {
                 None => true,
@@ -164,7 +174,7 @@ impl Config {
                 var("TRUSTED_PROXIES").as_deref(),
             )?,
             mcp_max_read: num("MCP_MAX_READ", 5 << 20)?,
-            mcp_max_body: num("MCP_MAX_BODY", 32 << 20)? as usize,
+            mcp_max_body: num("MCP_MAX_BODY", 8 << 20)? as usize,
             sweep_interval: dur("SWEEP_INTERVAL", "5m")?,
             drop_grace: dur("DROP_GRACE", "30m")?,
             oidc: match var("OIDC_ISSUER") {
@@ -212,7 +222,7 @@ impl Config {
                     .ok_or_else(|| format!("REQUIRE_LOGIN={v}: expected true/false"))?,
             },
             session_ttl: dur("SESSION_TTL", "12h")?,
-            pat_max_ttl: dur("PAT_MAX_EXPIRY", "365d")?,
+            pat_max_ttl: dur("PAT_MAX_EXPIRY", "90d")?,
         })
     }
 
@@ -221,10 +231,19 @@ impl Config {
         if self.require_login && self.oidc.is_none() {
             return Err("REQUIRE_LOGIN needs OIDC_ISSUER (nobody could log in)".into());
         }
-        if self.oidc.is_some() && !self.split_hosts() && !self.content_sandbox {
+        if self.oidc.is_some() && !self.split_hostnames() && !self.content_sandbox {
             return Err(
-                "OIDC login needs CONTENT_URL on a separate hostname or CONTENT_SANDBOX=true: \
-                 otherwise uploaded pages run on the app's origin, logged in as their viewer"
+                "OIDC login needs CONTENT_URL on a separate hostname (not only another port) \
+                 or CONTENT_SANDBOX=true: otherwise uploaded pages can run on the app's \
+                 origin or set its cookies"
+                    .into(),
+            );
+        }
+        if !self.split_hosts() && !self.content_sandbox && self.mcp_api_key.is_none() {
+            return Err(
+                "one host for app and content with CONTENT_SANDBOX=false needs MCP_API_KEY: \
+                 otherwise uploaded pages run on the app's origin and can use /mcp with \
+                 their viewer's network access"
                     .into(),
             );
         }
@@ -276,6 +295,8 @@ fn loopback_url(url: &str) -> bool {
 /// Placeholder value shipped in .env.sample: refuse to start with it, so a
 /// copied-but-unedited .env can't run with a publicly known key.
 pub const PLACEHOLDER: &str = "CHANGE_ME";
+/// Shorter secrets get a startup warning.
+const MIN_SECRET_LEN: usize = 16;
 
 fn secret(v: Option<String>, name: &str) -> Result<Option<String>, String> {
     match v {
@@ -308,6 +329,14 @@ pub fn url_authority(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("http://"))?;
     let auth = rest.split('/').next()?.to_ascii_lowercase();
     (!auth.is_empty()).then_some(auth)
+}
+
+/// `host.example:8443` -> `host.example`, `[::1]:80` -> `[::1]`.
+pub fn host_name(authority: &str) -> &str {
+    if authority.starts_with('[') {
+        return authority.split_inclusive(']').next().unwrap_or(authority);
+    }
+    authority.split(':').next().unwrap_or(authority)
 }
 
 /// `1G`, `500M`, `64k`, `1048576` (binary multiples).
@@ -371,15 +400,41 @@ fn request_host(headers: &HeaderMap) -> String {
         .to_ascii_lowercase()
 }
 
+/// Host names the app answers on: the `PUBLIC_URL` host, loopback (local
+/// checks, the container's own healthcheck) and `MCP_ALLOWED_HOSTS` (e.g. a
+/// compose service name). Ports don't matter here.
+fn app_host(cfg: &Config, host: &str) -> bool {
+    let name = host_name(host);
+    let bare = name.trim_start_matches('[').trim_end_matches(']');
+    name == host_name(&cfg.public_host)
+        || name == "localhost"
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || cfg
+            .mcp_allowed_hosts
+            .iter()
+            .any(|h| host_name(&h.to_ascii_lowercase()) == name)
+}
+
 /// Route by Host: the content host serves only `/s/...`; on the app host
 /// `/s/...` redirects to the content host. Single-host mode serves both.
+/// Any other Host gets 404 (a stray DNS name or the bare IP is no origin
+/// the app should run on).
 async fn host_guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path == "/healthz" || !st.cfg.split_hosts() {
+    if path == "/healthz" {
+        return next.run(req).await;
+    }
+    let host = request_host(req.headers());
+    let on_content = host == st.cfg.content_host;
+    if !on_content && !app_host(&st.cfg, &host) {
+        return (StatusCode::NOT_FOUND, "not found\n").into_response();
+    }
+    if !st.cfg.split_hosts() {
         return next.run(req).await;
     }
     let is_share = path.starts_with("/s/");
-    let on_content = request_host(req.headers()) == st.cfg.content_host;
     match (on_content, is_share) {
         (true, false) => (StatusCode::NOT_FOUND, "not found\n").into_response(),
         (false, true) => {
@@ -405,6 +460,11 @@ pub fn app(state: Shared) -> Router {
         .merge(mcp::routes(state.clone()))
         .layer(middleware::from_fn_with_state(state.clone(), host_guard))
         .layer(middleware::from_fn_with_state(state.clone(), access::layer))
+        // Never let a browser guess a type: error texts echo user input.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
 
@@ -500,6 +560,27 @@ async fn main() {
     }
     if cfg.mcp_api_key.is_none() {
         tracing::info!("MCP_API_KEY unset: /mcp is unauthenticated");
+    }
+    for (name, v) in [
+        ("UPLOAD_TOKEN", &cfg.upload_token),
+        ("MCP_API_KEY", &cfg.mcp_api_key),
+    ] {
+        if v.as_ref().is_some_and(|v| v.len() < MIN_SECRET_LEN) {
+            tracing::warn!(
+                "{name} is shorter than {MIN_SECRET_LEN} characters: easy to guess \
+                 (use e.g. `openssl rand -hex 32`)"
+            );
+        }
+    }
+    if let Some(o) = &cfg.oidc
+        && o.policy.allowed.is_empty()
+        && o.policy.upload.is_empty()
+    {
+        tracing::warn!(
+            "OIDC_ALLOWED_GROUPS and OIDC_UPLOAD_GROUPS are empty: everyone {} \
+             authenticates may log in and upload from any network",
+            o.issuer
+        );
     }
     let list = |n: &[access::Net]| {
         n.iter()

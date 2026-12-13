@@ -228,15 +228,32 @@ pub fn upload_slot(state: &Shared) -> Result<OwnedSemaphorePermit, Response> {
 }
 
 /// The request body as a stream that fails when no data arrives for
-/// `idle` (slow-drip uploads would otherwise hold a task, a socket and a
-/// staging dir forever).
+/// `idle`, or when the whole upload takes longer than `max` (slow-drip
+/// uploads would otherwise hold an upload slot, a socket and a staging dir
+/// forever).
 fn idle_timeout(
     body: Body,
     idle: Duration,
+    max: Duration,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
+    let deadline = tokio::time::Instant::now() + max;
     futures_util::stream::unfold(Some(body.into_data_stream()), move |s| async move {
         let mut s = s?;
-        match tokio::time::timeout(idle, s.next()).await {
+        let too_long = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "upload took longer than {}",
+                    humantime::format_duration(max)
+                ),
+            )
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Some((Err(too_long()), None));
+        }
+        let wait = idle.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        match tokio::time::timeout(wait, s.next()).await {
+            Err(_) if tokio::time::Instant::now() >= deadline => Some((Err(too_long()), None)),
             Err(_) => Some((
                 Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -433,11 +450,12 @@ pub async fn receive_multipart(
         .for_field("files", max_bytes)
         .for_field("file[]", max_bytes);
     let mut guard = HeaderGuard::new(&boundary);
-    let stream = idle_timeout(body, cfg.upload_idle_timeout).map(move |chunk| {
-        let chunk = chunk?;
-        guard.feed(&chunk)?;
-        Ok::<_, io::Error>(chunk)
-    });
+    let stream =
+        idle_timeout(body, cfg.upload_idle_timeout, cfg.upload_max_duration).map(move |chunk| {
+            let chunk = chunk?;
+            guard.feed(&chunk)?;
+            Ok::<_, io::Error>(chunk)
+        });
     let mut mp = multer::Multipart::with_constraints(
         stream,
         boundary,
@@ -491,7 +509,11 @@ pub async fn receive_raw(
     let dest = st.prepare(rel)?;
     let mut out = tokio::fs::File::create(&dest).await?;
     let mut size = 0u64;
-    let mut stream = std::pin::pin!(idle_timeout(body, cfg.upload_idle_timeout));
+    let mut stream = std::pin::pin!(idle_timeout(
+        body,
+        cfg.upload_idle_timeout,
+        cfg.upload_max_duration
+    ));
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| UploadError::Rejected(format!("upload interrupted: {e}")))?;
         st.charge(chunk.len() as u64)?;
@@ -667,7 +689,11 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         [
             (header::CACHE_CONTROL, "no-store"),
             (header::X_FRAME_OPTIONS, "DENY"),
-            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+                 connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             (header::REFERRER_POLICY, "same-origin"),
         ],
         page,

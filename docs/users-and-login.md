@@ -93,11 +93,15 @@ sends group object IDs.
   by link for everyone, and upload links stay anonymous for their
   recipients. With `MCP_API_KEY`, `/mcp` still connects, but only a
   personal access token may create shares there.
-- Groups are taken at login. A token acts with its user's groups from their
-  latest login. When a login is refused because the user lost their groups,
+- Groups are taken at login. Sessions and tokens act with their user's
+  groups from the latest login, so logging in again with fewer groups takes
+  rights away in every browser at once. When a login is refused because the user lost their groups,
   their sessions end and their tokens stop working. A user removed from the
   provider entirely keeps working tokens until those expire, so keep
-  `PAT_MAX_EXPIRY` moderate.
+  `PAT_MAX_EXPIRY` moderate (default 90 days).
+- With empty `OIDC_ALLOWED_GROUPS` and `OIDC_UPLOAD_GROUPS`, everyone the
+  provider authenticates may log in and upload. fileshare logs a warning at
+  startup; with a public provider (Google, GitHub) set at least one of them.
 
 ## Security model
 
@@ -118,12 +122,16 @@ sends group object IDs.
 - If the groups come from userinfo and that request fails, the login fails
   (502). It doesn't count as "no groups", so an outage can't revoke anyone.
 - Error pages show only the provider's error code, never text from the
-  callback URL. The main page and `/me` can't be framed by other sites,
-  and they aren't cached.
+  callback URL. The main page, `/me` and the login error pages can't be
+  framed by other sites, aren't cached, and run under a strict
+  Content-Security-Policy.
 - Cookie-authenticated requests that change something must carry the app's
   own `Origin`. The content host is usually same-site, so `SameSite` alone
   wouldn't stop an uploaded page from posting to the API.
-- `/mcp` accepts tokens only, never the session cookie.
-- OIDC requires `CONTENT_URL` on its own hostname or `CONTENT_SANDBOX=true`,
-  so uploaded pages never run on the app's origin. fileshare refuses to
-  start otherwise.
+- `/mcp` accepts tokens only, never the session cookie. An MCP session id
+  only works with the credential that opened it.
+- OIDC requires `CONTENT_URL` on its own host*name* (another port isn't
+  enough: browsers share cookies across ports) or `CONTENT_SANDBOX=true`,
+  so uploaded pages never run on the app's origin or set its cookies.
+  fileshare refuses to start otherwise.
+- Revoking a token takes effect at once, even while the token is in use.

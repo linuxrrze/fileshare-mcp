@@ -30,6 +30,7 @@ pub fn state_with(dir: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> Sha
         max_upload: 1 << 20,
         max_files: 100,
         upload_idle_timeout: Duration::from_secs(5),
+        upload_max_duration: Duration::from_secs(3600),
         max_concurrent_uploads: 4,
         content_sandbox: true,
         upload_token: None,
@@ -842,6 +843,7 @@ async fn upload_page_keeps_token_per_tab_on_unsandboxed_single_host() {
         c.content_url = c.public_url.clone();
         c.content_host = c.public_host.clone();
         c.content_sandbox = false;
+        c.mcp_api_key = Some("k".repeat(32));
     })
     .await;
     assert!(single_unsandboxed.contains("\"persistToken\":false"));
@@ -1493,4 +1495,225 @@ async fn descriptions_on_every_upload_path() {
     .await;
     assert_eq!(r.status(), StatusCode::CREATED);
     assert_eq!(desc_of(&d).as_deref(), Some("Tax documents"));
+}
+
+#[tokio::test]
+async fn single_host_without_sandbox_needs_mcp_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = state_with(tmp.path(), |_| {}).cfg.clone();
+    cfg.content_url = cfg.public_url.clone();
+    cfg.content_host = cfg.public_host.clone();
+    cfg.content_sandbox = false;
+    assert!(cfg.check().is_err());
+    cfg.mcp_api_key = Some("k".repeat(32));
+    assert!(cfg.check().is_ok());
+}
+
+/// Upload into a link (`/d/...`) and return the status.
+async fn drop_files(app: &Router, page: &str, files: &[(&str, &[u8])]) -> StatusCode {
+    let parts: Vec<(&str, Option<&str>, &[u8])> =
+        files.iter().map(|(n, d)| ("file", Some(*n), *d)).collect();
+    send(app, drop_multipart(page, multipart(&parts)))
+        .await
+        .status()
+}
+
+#[tokio::test]
+async fn failed_link_batch_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |_| {}));
+    let r = send(&app, create_drop("?max_files=10")).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let d: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    let page = app_path(d["upload_url"].as_str().unwrap());
+    let token = d["token"].as_str().unwrap().to_string();
+    let files = tmp.path().join(&token).join("files");
+
+    assert!(
+        drop_files(&app, &page, &[("zz", b"1"), ("dir/f", b"2")])
+            .await
+            .is_success()
+    );
+    // a folder where a file is, a file where a folder is: refused as a
+    // whole, nothing of the batch stays
+    for clash in ["zz/x", "dir"] {
+        let s = drop_files(&app, &page, &[("aaa", b"big"), (clash, b"3")]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{clash}");
+        assert!(!files.join("aaa").exists(), "{clash}");
+    }
+    assert_eq!(tmp_meta(tmp.path(), &token).files.len(), 2);
+    assert_eq!(staging_dirs(tmp.path()), 0);
+    // the link still works
+    assert!(drop_files(&app, &page, &[("b/c", b"4")]).await.is_success());
+    assert_eq!(tmp_meta(tmp.path(), &token).files.len(), 3);
+}
+
+#[tokio::test]
+async fn link_closes_after_running_upload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state_with(tmp.path(), |_| {});
+    let app = app(st.clone());
+    let r = send(&app, create_drop("")).await;
+    let d: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    let upload_token = app_path(d["upload_url"].as_str().unwrap())
+        .trim_start_matches("/d/")
+        .to_string();
+    // an upload is running (holds the claim) while the owner closes the link
+    let claim = st.store.claim_drop(&upload_token).unwrap();
+    let close = Request::delete(format!("/api/drop/{upload_token}"))
+        .header(header::HOST, APP)
+        .header("x-delete-token", d["delete_token"].as_str().unwrap())
+        .body(Body::empty())
+        .unwrap();
+    assert!(send(&app, close).await.status().is_success());
+    // the upload ends: the link is closed now, not given back
+    st.store.release_drop(claim);
+    assert!(st.store.drop_info(&upload_token).is_none());
+    assert_eq!(
+        send(&app, get(APP, &format!("/d/{upload_token}")))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    st.store.sweep();
+    let left: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".drop"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn writes_from_foreign_pages_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |_| {}));
+    let upload = |origin: Option<&'static str>| {
+        let mut r = post_multipart(multipart(&[("file", Some("a.txt"), b"x")]), None);
+        if let Some(o) = origin {
+            r.headers_mut().insert(header::ORIGIN, o.parse().unwrap());
+        }
+        r
+    };
+    for bad in [
+        "https://evil.example",
+        "null",
+        &*format!("https://{CONTENT}").leak(),
+    ] {
+        let r = send(&app, upload(Some(bad))).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{bad}");
+    }
+    let mut drop = create_drop("");
+    drop.headers_mut()
+        .insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+    assert_eq!(send(&app, drop).await.status(), StatusCode::FORBIDDEN);
+    // the app's own page, and scripts without Origin
+    let own: &'static str = format!("https://{APP}").leak();
+    assert!(send(&app, upload(Some(own))).await.status().is_success());
+    assert!(send(&app, upload(None)).await.status().is_success());
+}
+
+#[tokio::test]
+async fn unknown_hosts_get_404() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |c| {
+        c.mcp_allowed_hosts = vec!["fileshare".into()]
+    }));
+    for bad in ["evil.example", "app.example.evil", "192.0.2.1", ""] {
+        assert_eq!(
+            send(&app, get(bad, "/")).await.status(),
+            StatusCode::NOT_FOUND,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        send(&app, get("evil.example", "/healthz")).await.status(),
+        StatusCode::OK
+    );
+    for good in [
+        APP,
+        "localhost:8080",
+        "127.0.0.1",
+        "[::1]:8080",
+        "fileshare:8080",
+    ] {
+        assert_eq!(
+            send(&app, get(good, "/")).await.status(),
+            StatusCode::OK,
+            "{good}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_headers_on_app_responses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |_| {}));
+    let r = send(&app, get(APP, "/")).await;
+    let csp = r.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("default-src 'none'") && csp.contains("frame-ancestors 'none'"));
+    assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    // error texts echo input: never sniffed as HTML
+    let r = send(&app, put("..%2Fx", "", b"x")).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+}
+
+#[tokio::test]
+async fn uploads_have_a_total_time_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app(state_with(tmp.path(), |c| {
+        c.upload_idle_timeout = Duration::from_secs(5);
+        c.upload_max_duration = Duration::from_millis(300);
+    }));
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1);
+    // a trickle: never idle long enough for the idle timeout
+    let feeder = tokio::spawn(async move {
+        while tx.send(Ok("x".into())).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    let body = Body::from_stream(tokio_stream_from(rx));
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        send(&app, put("slow.bin", "", b"").map_body(body)),
+    )
+    .await
+    .expect("upload must not run on");
+    feeder.abort();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert!(body_string(r).await.contains("took longer than"));
+    assert_eq!(staging_dirs(tmp.path()), 0);
+}
+
+#[tokio::test]
+async fn mcp_read_only_bodies_are_capped_and_sessions_bound() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = app_with_nets(tmp.path());
+    let mut outside = Mcp::new(&app, &[("x-test-peer", "203.0.113.7")]);
+    outside.init().await;
+    let big = json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call",
+        "params": {"name": "create_share",
+                   "arguments": {"files": [{"path": "a.txt", "text": "x".repeat(100_000)}]}}});
+    let r = outside.raw(&big, None).await;
+    assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(body_string(r).await.contains("read-only"));
+
+    // a session id only works with the credential that opened it
+    let mut keyed = Mcp::new(
+        &app,
+        &[
+            ("x-test-peer", "203.0.113.7"),
+            ("authorization", "Bearer something"),
+        ],
+    );
+    keyed.init().await;
+    let mut thief = Mcp::new(&app, &[("x-test-peer", "203.0.113.7")]);
+    thief.session = keyed.session.clone();
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    assert_eq!(thief.raw(&list, None).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(keyed.raw(&list, None).await.status(), StatusCode::OK);
 }

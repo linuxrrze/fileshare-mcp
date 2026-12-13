@@ -90,8 +90,9 @@ flowchart LR
 | Anonymous | none; `UPLOAD_TOKEN` if set | `/`, `/api/upload`, `/api/drop` | uploading from `WRITE_ALLOWED_NETS`; off with `REQUIRE_LOGIN` |
 
 Credentials don't cross over: `/mcp` ignores the session cookie, the
-content host never receives it (`__Host-` cookie on the app host), and an
-access token can't create or revoke tokens. The OIDC provider is only
+content host never receives it (`__Host-` cookie on the app host), an MCP
+session id only works with the credential that opened it, and an access
+token can't create or revoke tokens. The OIDC provider is only
 needed for browser logins. Tokens, share links and upload links work while
 it's down.
 

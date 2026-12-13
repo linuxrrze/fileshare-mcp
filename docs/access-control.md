@@ -8,11 +8,18 @@ access:
 
 - `POST`/`PUT`/`DELETE` on `/api/*` get `403`.
 - The upload page shows a notice in place of the form.
-- On `/mcp`, `create_share` and `delete_share` are refused, while
-  `list_share` and `read_file` keep working.
+- On `/mcp`, `create_share`, `prepare_upload`, `create_drop` and
+  `delete_share` are refused, while `list_share` and `read_file` keep
+  working. A read-only client's MCP requests are limited to 64 KiB.
 - Share links (`/s/...`) work for everyone.
 
 If `WRITE_ALLOWED_NETS` is empty (the default), everyone may write.
+
+Write requests from a web page of another origin are refused whatever the
+network (`403`): a browser sends their `Origin`, and it must be
+`PUBLIC_URL`. Otherwise any website opened by someone inside
+`WRITE_ALLOWED_NETS` could make their browser upload. Scripts, curl and
+agents send no `Origin` and are not affected.
 
 **Behind a reverse proxy**, fileshare only sees the proxy's address. Set
 `TRUSTED_PROXIES` to the address(es) the proxy connects *from*. fileshare
@@ -72,13 +79,20 @@ Uploads are anonymous by default, so every upload path is bounded:
   The number of parts is capped at `MAX_FILES` + 16.
 - **File count and depth:** a share can hold at most `MAX_FILES` files on any
   upload path, and a path at most 32 directories deep.
-- **Stalled uploads:** an upload that sends nothing for `UPLOAD_IDLE_TIMEOUT`
-  is aborted and its staging directory removed.
-- **Concurrency:** at most `MAX_CONCURRENT_UPLOADS` uploads run at once. The
-  rest get `503` with `Retry-After`.
+- **Stalled uploads:** an upload that sends nothing for `UPLOAD_IDLE_TIMEOUT`,
+  or takes longer than `UPLOAD_MAX_DURATION` in total, is aborted and its
+  staging directory removed.
+- **Concurrency:** at most `MAX_CONCURRENT_UPLOADS` uploads run at once, and
+  separately at most as many `/mcp` requests (each held in memory, up to
+  `MCP_MAX_BODY`). The rest get `503` with `Retry-After`.
+- **File names and descriptions:** control characters, text-direction
+  overrides and zero-width characters are refused in file names and
+  removed from descriptions, so `invoice‮fdp.exe` can't pass for a PDF.
 - **Upload links:** the same bounds apply, with the link's own `max_size`
-  and `max_files` counted across all of its uploads. A link accepts uploads
-  only until `DROP_GRACE` after its first one. A closed link is swept. A
+  and `max_files` counted across all of its uploads. A failed upload leaves
+  nothing behind; a file or folder whose name clashes with an earlier one
+  is refused. A link accepts uploads only until `DROP_GRACE` after its
+  first one. A closed link is swept. A
   claim left by a crashed process is swept after 24 hours.
 
 There is **no global disk quota and no per-client rate limit**. A public,

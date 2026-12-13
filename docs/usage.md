@@ -45,7 +45,7 @@ curl -X DELETE -H "X-Delete-Token: <delete token>" https://share.example.de/api/
 | `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header; `?description=` or `X-Description:` header (UTF-8). Replies with the URL; `?format=json` gives the JSON. |
 | `DELETE /api/share/<token>` | Header `X-Delete-Token`. |
 | `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`, `description` (passed on to the share it fills). Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
-| `DELETE /api/drop/<upload token>` | Closes the link; files already uploaded stay. Header `X-Delete-Token`. |
+| `DELETE /api/drop/<upload token>` | Closes the link; files already uploaded stay. An upload running at that moment still finishes, then the link closes. Header `X-Delete-Token`. |
 | `GET /d/<upload token>` | Upload page for the recipient. |
 | `POST /d/<upload token>` / `PUT /d/<upload token>/<name>` | Anonymous upload: multipart `file` (repeatable), or a raw body. Replies with what was received and `closes_at`. |
 | `GET /s/<token>/[path]` | Served inline, with the content type from the extension. `index.html` is served for directory URLs. Only the share root lists its files when it has no `index.html`; a subdirectory without one returns 404 ("not found (or expired)", the same answer as for an unknown or expired share). `?download=1` forces a download. |

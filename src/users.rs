@@ -15,6 +15,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -136,6 +137,9 @@ pub struct Principal {
 #[derive(Clone)]
 pub struct Users {
     root: PathBuf,
+    /// Serialises token record rewrites (`last_used`) with revocation, so a
+    /// rewrite can't bring a just-revoked token back.
+    pat_lock: Arc<std::sync::Mutex<()>>,
 }
 
 /// Write `data` to `path` atomically (temp file + rename), creating parents.
@@ -167,7 +171,10 @@ fn split_pat(token: &str) -> Option<(&str, &str)> {
 impl Users {
     /// `root` is `<data>/.users`.
     pub fn new(root: PathBuf) -> Self {
-        Users { root }
+        Users {
+            root,
+            pat_lock: Default::default(),
+        }
     }
 
     fn user_path(&self, uid: &str) -> PathBuf {
@@ -271,8 +278,14 @@ impl Users {
         }
         if pat.last_used.is_none_or(|t| now >= t + 60) {
             pat.last_used = Some(now);
+            let _lock = self.pat_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let path = self.pat_path(id);
+            // Revoked since it was read: don't recreate it.
+            if !path.exists() {
+                return None;
+            }
             if let Ok(j) = serde_json::to_vec_pretty(&pat) {
-                let _ = write_atomic(&self.pat_path(id), &j);
+                let _ = write_atomic(&path, &j);
             }
         }
         Some(pat)
@@ -298,6 +311,7 @@ impl Users {
             return false;
         }
         let path = self.pat_path(id);
+        let _lock = self.pat_lock.lock().unwrap_or_else(|e| e.into_inner());
         match read_json::<Pat>(&path) {
             Some(p) if p.uid == uid => fs::remove_file(path).is_ok(),
             _ => false,

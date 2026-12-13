@@ -1189,6 +1189,25 @@ fn oidc_needs_isolated_content() {
         .check()
         .is_ok()
     );
+    // Another port is not another host for cookies.
+    let port_only = Config {
+        content_url: format!("{}:8443", base.public_url),
+        content_host: format!("{}:8443", base.public_host),
+        ..cfg.clone()
+    };
+    assert!(port_only.split_hosts() && !port_only.split_hostnames());
+    assert!(
+        port_only.check().is_err(),
+        "port-only split without sandbox"
+    );
+    assert!(
+        Config {
+            content_sandbox: true,
+            ..port_only
+        }
+        .check()
+        .is_ok()
+    );
     assert!(
         Config {
             require_login: true,
@@ -1226,4 +1245,27 @@ fn oidc_needs_isolated_content() {
     ] {
         assert!(with("https://app.example", fake).is_err(), "{fake}");
     }
+}
+
+#[tokio::test]
+async fn sessions_follow_the_latest_login_groups() {
+    let t = setup(|_| {}).await;
+    // two browsers of one admin
+    let a = login(&t, &who("ops1", &["ops"])).await.unwrap();
+    let b = login(&t, &who("ops1", &["ops"])).await.unwrap();
+    let admin = |s: String| {
+        let app = t.app.clone();
+        async move {
+            json_of(send(&app, req("GET", "/api/me", Some(&s), None)).await).await["admin"]
+                .as_bool()
+        }
+    };
+    assert_eq!(admin(a.clone()).await, Some(true));
+    // dropped from the admin group: logging in again in browser b takes the
+    // rights away in browser a too, not only when a's session ends
+    let b2 = login_with(&t, &who("ops1", &["staff"]), Some(&b))
+        .await
+        .unwrap();
+    assert_eq!(admin(b2).await, Some(false));
+    assert_eq!(admin(a).await, Some(false));
 }
