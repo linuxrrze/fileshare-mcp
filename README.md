@@ -125,6 +125,11 @@ Open `PUBLIC_URL`, drop files or a folder, choose how long the link lasts,
 then copy the link. The page can also delete the share again. To collect
 files from someone else, use **Request files** (see [Upload links](#upload-links-receiving-files)).
 
+<p align="center">
+  <img src="docs/screenshots/upload.png" width="480" alt="Upload page after an upload: description field, expiry, share link with copy and delete buttons, and the Request files card below">
+  <img src="docs/screenshots/request-files.png" width="380" alt="Request files card: an upload link to send to someone and the private link to the files they upload">
+</p>
+
 ### curl
 ```sh
 # one file -> prints the URL (delete token in the X-Delete-Token response header)
@@ -372,6 +377,10 @@ provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
   links, `/api/me/*` and `/mcp`. What it creates belongs to you. A token is
   shown once, stored only as a hash, has a lifetime (at most
   `PAT_MAX_EXPIRY`), and can't create or revoke tokens itself.
+
+<p align="center">
+  <img src="docs/screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, links and delete buttons, and the personal access tokens section with a newly created token">
+</p>
 
 ```sh
 curl -H "Authorization: Bearer fsp_…" -T report.pdf https://share.example.de/api/upload/report.pdf
