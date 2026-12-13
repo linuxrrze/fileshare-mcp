@@ -14,9 +14,9 @@
 
 services:
   fileshare:
-    # A version tag (0.5.1) changes only when you change it; :latest follows
+    # A version tag (0.5.2) changes only when you change it; :latest follows
     # every release.
-    image: ghcr.io/linuxrrze/fileshare-mcp:0.5.1
+    image: ghcr.io/linuxrrze/fileshare-mcp:0.5.2
     container_name: fileshare
     restart: unless-stopped
     # .env must exist locally: cp .env.sample .env

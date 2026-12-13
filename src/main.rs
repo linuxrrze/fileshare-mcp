@@ -27,6 +27,7 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
+    serve::ListenerExt,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -664,6 +665,11 @@ async fn main() {
         .unwrap_or_else(|e| {
             eprintln!("fileshare: bind {}: {e}", state.cfg.bind);
             std::process::exit(1);
+        })
+        // Without TCP_NODELAY a response whose headers and body go out as
+        // separate small writes waits ~40 ms for the client's delayed ACK.
+        .tap_io(|tcp| {
+            let _ = tcp.set_nodelay(true);
         });
     let app = app(state);
     axum::serve(
