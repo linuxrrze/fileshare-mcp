@@ -12,6 +12,11 @@
 //!   .dropclaim-<token>.json  the same drop while an upload to it runs; renaming
 //!                            it there is the atomic "one upload at a time" claim
 //!
+//!   .users/u/<uid>/shares/<token>   ownership index: shares of a logged-in user
+//!   .users/u/<uid>/links/<token>    ... and their upload links (empty files;
+//!                                   creating one is atomic, no locking needed)
+//!   .users/...                      sessions, tokens, user records (users.rs)
+//!
 //! The token is the only secret protecting a share: 128 random bits from a
 //! CSPRNG, base32 (lowercase, no padding) = 26 characters.
 
@@ -50,6 +55,29 @@ pub struct Meta {
     pub expires_at: u64,
     pub delete_token_hash: String,
     pub files: Vec<FileEntry>,
+    /// User id of the logged-in user who created the share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// What the share is, in the uploader's words (see [`clean_description`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Longest description kept, in characters.
+pub const MAX_DESCRIPTION: usize = 200;
+
+/// A description as stored: one line (control characters become spaces,
+/// runs of whitespace collapse), trimmed, at most [`MAX_DESCRIPTION`]
+/// characters; empty means none.
+pub fn clean_description(s: Option<&str>) -> Option<String> {
+    let one_line: String = s?
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let d: String = one_line.chars().take(MAX_DESCRIPTION).collect();
+    let d = d.trim_end().to_string();
+    (!d.is_empty()).then_some(d)
 }
 
 impl Meta {
@@ -68,6 +96,7 @@ pub struct Created {
     pub delete_token: String,
     pub expires_at: u64,
     pub files: Vec<FileEntry>,
+    pub description: Option<String>,
 }
 
 /// An upload link (drop): anonymous uploads into a share that exists once
@@ -92,6 +121,12 @@ pub struct DropMeta {
     pub share_token: String,
     /// Hash of the creator's delete token: cancels the drop, deletes the share.
     pub delete_token_hash: String,
+    /// User id of the logged-in user who created the link (owns its share).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Description, passed on to the share the link fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl DropMeta {
@@ -174,7 +209,7 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn random_token() -> String {
+pub fn random_token() -> String {
     let mut bytes = [0u8; 16];
     rand::fill(&mut bytes);
     data_encoding::BASE32_NOPAD
@@ -186,7 +221,7 @@ pub fn valid_token(s: &str) -> bool {
     s.len() == TOKEN_LEN && s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
 }
 
-fn hash_hex(s: &str) -> String {
+pub fn hash_hex(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -246,6 +281,9 @@ pub struct Staging {
     /// Files already in the share (drop uploads after the first): they
     /// count against the limits and can't be replaced.
     existing: BTreeSet<String>,
+    /// User id the share will belong to.
+    owner: Option<String>,
+    description: Option<String>,
 }
 
 impl Staging {
@@ -257,6 +295,13 @@ impl Staging {
     }
     pub fn max_total(&self) -> u64 {
         self.max_total
+    }
+    pub fn set_owner(&mut self, uid: Option<String>) {
+        self.owner = uid;
+    }
+    /// Cleaned with [`clean_description`].
+    pub fn set_description(&mut self, d: Option<&str>) {
+        self.description = clean_description(d);
     }
     pub fn max_files(&self) -> usize {
         self.max_files
@@ -457,6 +502,9 @@ pub enum DeleteError {
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    /// Serialises read-modify-write of a share's meta.json (more files via
+    /// an upload link, description changes).
+    meta_lock: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Store {
@@ -470,7 +518,10 @@ impl Store {
         let res = fs::create_dir(&probe).and_then(|()| fs::write(probe.join("w"), b""));
         let _ = fs::remove_dir_all(&probe);
         res?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            meta_lock: Default::default(),
+        })
     }
 
     pub fn begin(&self, max_total: u64, max_files: usize) -> io::Result<Staging> {
@@ -485,6 +536,8 @@ impl Store {
             max_total,
             max_files,
             existing: BTreeSet::new(),
+            owner: None,
+            description: None,
         })
     }
 
@@ -526,6 +579,8 @@ impl Store {
             expires_at: now + ttl.as_secs().max(1),
             delete_token_hash,
             files: files.clone(),
+            owner: st.owner.clone(),
+            description: st.description.clone(),
         };
         let write = (|| -> io::Result<()> {
             fs::write(st.dir.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
@@ -535,11 +590,18 @@ impl Store {
             let _ = fs::remove_dir_all(&st.dir);
             return Err(e.into());
         }
+        if let Some(uid) = &meta.owner
+            && let Err(e) = self.index_add(uid, OwnedKind::Share, &st.token)
+        {
+            // The share works; only its owner's list misses it.
+            tracing::error!("cannot index share for its owner: {e}");
+        }
         Ok(Created {
             token: st.token,
             delete_token: String::new(),
             expires_at: meta.expires_at,
             files,
+            description: meta.description,
         })
     }
 
@@ -565,7 +627,11 @@ impl Store {
         if hash_hex(delete_token) != meta.delete_token_hash {
             return Err(DeleteError::Forbidden);
         }
-        fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)
+        fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)?;
+        if let Some(uid) = &meta.owner {
+            self.index_remove(uid, OwnedKind::Share, token);
+        }
+        Ok(())
     }
 
     fn drop_path(&self, token: &str) -> PathBuf {
@@ -586,6 +652,22 @@ impl Store {
         max_size: u64,
         max_files: usize,
     ) -> io::Result<DropCreated> {
+        self.create_drop_owned(window, keep, grace, max_size, max_files, None, None)
+    }
+
+    /// [`Store::create_drop`] for a logged-in user, who then owns the link
+    /// and its share, with a description for both.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_drop_owned(
+        &self,
+        window: Duration,
+        keep: Duration,
+        grace: Duration,
+        max_size: u64,
+        max_files: usize,
+        owner: Option<String>,
+        description: Option<&str>,
+    ) -> io::Result<DropCreated> {
         let upload_token = random_token();
         let delete_token = random_token();
         let now = now_secs();
@@ -599,12 +681,17 @@ impl Store {
             max_files: max_files.max(1),
             share_token: random_token(),
             delete_token_hash: hash_hex(&delete_token),
+            owner,
+            description: clean_description(description),
         };
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(self.drop_path(&upload_token))?;
         f.write_all(&serde_json::to_vec_pretty(&meta)?)?;
+        if let Some(uid) = &meta.owner {
+            self.index_add(uid, OwnedKind::Link, &upload_token)?;
+        }
         Ok(DropCreated {
             upload_token,
             delete_token,
@@ -711,6 +798,8 @@ impl Store {
             max_total: c.meta.max_size,
             max_files: c.meta.max_files,
             existing: old.into_iter().map(|f| f.path).collect(),
+            owner: c.meta.owner.clone(),
+            description: c.meta.description.clone(),
         })
     }
 
@@ -774,6 +863,7 @@ impl Store {
         }
         let share = self.root.join(&st.token);
         let res = (|| -> io::Result<()> {
+            let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut meta = self
                 .read_meta(&st.token)
                 .ok_or_else(|| io::Error::other("drop share has no metadata"))?;
@@ -804,7 +894,11 @@ impl Store {
         if hash_hex(delete_token) != meta.delete_token_hash {
             return Err(DeleteError::Forbidden);
         }
-        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)
+        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)?;
+        if let Some(uid) = &meta.owner {
+            self.index_remove(uid, OwnedKind::Link, token);
+        }
+        Ok(())
     }
 
     /// Remove expired shares and abandoned uploads. Returns the number removed.
@@ -867,6 +961,238 @@ impl Store {
     }
 }
 
+/// What an ownership index entry points at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OwnedKind {
+    Share,
+    /// An upload link, by its upload token.
+    Link,
+}
+
+impl OwnedKind {
+    fn dir(self) -> &'static str {
+        match self {
+            OwnedKind::Share => "shares",
+            OwnedKind::Link => "links",
+        }
+    }
+}
+
+/// A user id: 32 lowercase hex characters (see `users::user_id`).
+pub fn valid_uid(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Everything a user owns that is still alive.
+#[derive(Debug, Default)]
+pub struct Owned {
+    /// (token, metadata) of live shares.
+    pub shares: Vec<(String, Meta)>,
+    /// (upload token, metadata) of open upload links.
+    pub links: Vec<(String, DropMeta)>,
+}
+
+/// Who asks to delete something: its owner, or an admin (anything).
+#[derive(Debug, Clone, Copy)]
+pub enum Actor<'a> {
+    User(&'a str),
+    Admin,
+}
+
+impl Actor<'_> {
+    fn may(&self, owner: Option<&str>) -> bool {
+        match self {
+            Actor::Admin => true,
+            Actor::User(uid) => owner == Some(*uid),
+        }
+    }
+}
+
+impl Store {
+    pub fn users_root(&self) -> PathBuf {
+        self.root.join(".users")
+    }
+
+    fn index_dir(&self, uid: &str, kind: OwnedKind) -> PathBuf {
+        self.users_root().join("u").join(uid).join(kind.dir())
+    }
+
+    fn index_add(&self, uid: &str, kind: OwnedKind, token: &str) -> io::Result<()> {
+        if !valid_uid(uid) || !valid_token(token) {
+            return Err(io::Error::other("bad owner index entry"));
+        }
+        let dir = self.index_dir(uid, kind);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(token), b"")
+    }
+
+    fn index_remove(&self, uid: &str, kind: OwnedKind, token: &str) {
+        if valid_uid(uid) && valid_token(token) {
+            let _ = fs::remove_file(self.index_dir(uid, kind).join(token));
+        }
+    }
+
+    fn index_list(&self, uid: &str, kind: OwnedKind) -> Vec<String> {
+        if !valid_uid(uid) {
+            return Vec::new();
+        }
+        let Ok(rd) = fs::read_dir(self.index_dir(uid, kind)) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|t| valid_token(t))
+            .collect()
+    }
+
+    /// A drop's metadata whether it is open, being uploaded to, or closed.
+    fn read_any_drop(&self, token: &str) -> Option<DropMeta> {
+        Self::read_drop(&self.drop_path(token)).or_else(|| Self::read_drop(&self.claim_path(token)))
+    }
+
+    /// The live shares and open upload links of user `uid`. Index entries
+    /// whose share or link is gone are dropped on the way.
+    pub fn list_owned(&self, uid: &str) -> Owned {
+        let now = now_secs();
+        let mut out = Owned::default();
+        for t in self.index_list(uid, OwnedKind::Share) {
+            match self.read_meta(&t) {
+                Some(m) if !m.is_expired(now) => out.shares.push((t, m)),
+                Some(_) => {} // expired: the sweeper removes share and entry
+                None => self.index_remove(uid, OwnedKind::Share, &t),
+            }
+        }
+        for t in self.index_list(uid, OwnedKind::Link) {
+            match self.read_any_drop(&t) {
+                // closed links go; so do used links whose share was deleted
+                Some(m)
+                    if !m.is_closed(now)
+                        && (m.first_upload.is_none()
+                            || self.read_meta(&m.share_token).is_some()) =>
+                {
+                    out.links.push((t, m))
+                }
+                Some(m) if !m.is_closed(now) => {}
+                _ => self.index_remove(uid, OwnedKind::Link, &t),
+            }
+        }
+        out
+    }
+
+    /// Every live share and open upload link (admin view).
+    pub fn list_all(&self) -> Owned {
+        let now = now_secs();
+        let mut out = Owned::default();
+        let Ok(rd) = fs::read_dir(&self.root) else {
+            return out;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if valid_token(&name) {
+                if let Some(m) = self.read_meta(&name).filter(|m| !m.is_expired(now)) {
+                    out.shares.push((name, m));
+                }
+            } else if let Some(t) = name
+                .strip_prefix(DROP_PREFIX)
+                .or_else(|| name.strip_prefix(CLAIM_PREFIX))
+                .and_then(|r| r.strip_suffix(DROP_SUFFIX))
+                .filter(|t| valid_token(t))
+                && let Some(m) = Self::read_drop(&e.path()).filter(|m| !m.is_closed(now))
+            {
+                out.links.push((t.to_string(), m));
+            }
+        }
+        out
+    }
+
+    /// Delete a share as its owner (or an admin), without the delete token.
+    /// An upload link still pointing at it closes with it.
+    pub fn delete_as(&self, token: &str, actor: Actor) -> Result<(), DeleteError> {
+        if !valid_token(token) {
+            return Err(DeleteError::NotFound);
+        }
+        let meta = self.read_meta(token).ok_or(DeleteError::NotFound)?;
+        if !actor.may(meta.owner.as_deref()) {
+            // Someone else's share: indistinguishable from a missing one.
+            return Err(DeleteError::NotFound);
+        }
+        fs::remove_dir_all(self.root.join(token)).map_err(|_| DeleteError::NotFound)?;
+        if let Some(uid) = &meta.owner {
+            self.index_remove(uid, OwnedKind::Share, token);
+        }
+        Ok(())
+    }
+
+    /// Close an upload link as its owner (or an admin). Files already
+    /// uploaded stay. A link with an upload running can't be closed (`Busy`
+    /// would be racy to honour): that is reported as not found.
+    /// Change a live share's description (its owner, or an admin). Unknown,
+    /// expired and other users' shares are all `NotFound`.
+    pub fn set_description_as(
+        &self,
+        token: &str,
+        actor: Actor,
+        description: Option<&str>,
+    ) -> Result<Option<String>, DeleteError> {
+        let _meta = self.meta_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut meta = self.load(token).ok_or(DeleteError::NotFound)?;
+        if !actor.may(meta.owner.as_deref()) {
+            return Err(DeleteError::NotFound);
+        }
+        meta.description = clean_description(description);
+        let dir = self.root.join(token);
+        let tmp = dir.join("meta.json.tmp");
+        serde_json::to_vec_pretty(&meta)
+            .map_err(io::Error::from)
+            .and_then(|j| fs::write(&tmp, j))
+            .and_then(|()| fs::rename(&tmp, dir.join("meta.json")))
+            .map_err(|e| {
+                tracing::error!("cannot update share description: {e}");
+                DeleteError::NotFound
+            })?;
+        Ok(meta.description)
+    }
+
+    pub fn cancel_drop_as(&self, token: &str, actor: Actor) -> Result<(), DeleteError> {
+        let meta = self.drop_info(token).ok_or(DeleteError::NotFound)?;
+        if !actor.may(meta.owner.as_deref()) {
+            return Err(DeleteError::NotFound);
+        }
+        fs::remove_file(self.drop_path(token)).map_err(|_| DeleteError::NotFound)?;
+        if let Some(uid) = &meta.owner {
+            self.index_remove(uid, OwnedKind::Link, token);
+        }
+        Ok(())
+    }
+
+    /// Drop ownership index entries whose share or link is gone.
+    pub fn sweep_index(&self) -> usize {
+        let Ok(users) = fs::read_dir(self.users_root().join("u")) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for u in users.flatten() {
+            let uid = u.file_name().to_string_lossy().into_owned();
+            if !valid_uid(&uid) {
+                continue;
+            }
+            for t in self.index_list(&uid, OwnedKind::Share) {
+                if !self.root.join(&t).exists() {
+                    self.index_remove(&uid, OwnedKind::Share, &t);
+                    removed += 1;
+                }
+            }
+            for t in self.index_list(&uid, OwnedKind::Link) {
+                if !self.drop_path(&t).exists() && !self.claim_path(&t).exists() {
+                    self.index_remove(&uid, OwnedKind::Link, &t);
+                    removed += 1;
+                }
+            }
+        }
+        removed
+    }
+}
+
 #[cfg(test)]
 fn path_exists(p: &std::path::Path) -> bool {
     p.is_file()
@@ -874,6 +1200,21 @@ fn path_exists(p: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn descriptions_are_cleaned() {
+        use super::clean_description as c;
+        assert_eq!(c(None), None);
+        assert_eq!(c(Some(" \n\t ")), None);
+        assert_eq!(c(Some(" a\r\nb\u{0}  c ")).as_deref(), Some("a b c"));
+        assert_eq!(
+            c(Some("ä".repeat(250).as_str())).unwrap().chars().count(),
+            200
+        );
+        // cut at the limit: no trailing space left over
+        let s = format!("{} b", "a".repeat(199));
+        assert_eq!(c(Some(&s)).unwrap(), "a".repeat(199));
+    }
+
     use super::*;
 
     #[test]

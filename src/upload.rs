@@ -49,8 +49,33 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
 }
 
+/// May this request upload? A logged-in user is decided by their groups;
+/// with `REQUIRE_LOGIN` nobody else may; otherwise `UPLOAD_TOKEN` applies.
 #[allow(clippy::result_large_err)] // only on the cold rejection path
-pub fn check_upload_auth(cfg: &Config, headers: &HeaderMap) -> Result<(), Response> {
+pub fn check_upload_auth(
+    cfg: &Config,
+    access: &Access,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if let Some(u) = &access.user {
+        return if u.roles.upload {
+            Ok(())
+        } else {
+            Err((
+                StatusCode::FORBIDDEN,
+                format!("{}\n", crate::access::NO_UPLOAD_MSG),
+            )
+                .into_response())
+        };
+    }
+    if cfg.require_login {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            format!("{}\n", crate::access::LOGIN_MSG),
+        )
+            .into_response());
+    }
     match &cfg.upload_token {
         None => Ok(()),
         Some(want) if bearer(headers).is_some_and(|t| ct_eq(t, want)) => Ok(()),
@@ -95,6 +120,8 @@ pub struct UploadResponse {
     pub expires_at_unix: u64,
     pub delete_url: String,
     pub delete_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub files: Vec<FileOut>,
 }
 
@@ -115,6 +142,7 @@ pub fn build_response(cfg: &Config, c: &Created) -> UploadResponse {
         expires_at_unix: c.expires_at,
         delete_url: format!("{}/api/share/{}", cfg.public_url, c.token),
         delete_token: c.delete_token.clone(),
+        description: c.description.clone(),
         files: c
             .files
             .iter()
@@ -328,6 +356,17 @@ pub struct UploadQuery {
     expires: Option<String>,
     unpack: Option<String>,
     format: Option<String>,
+    description: Option<String>,
+}
+
+/// `description` from the query, else the `X-Description` header (UTF-8).
+fn description_of(q: &UploadQuery, headers: &HeaderMap) -> Option<String> {
+    q.description.clone().or_else(|| {
+        headers
+            .get("x-description")
+            .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+            .map(str::to_string)
+    })
 }
 
 fn respond(cfg: &Config, c: &Created, text: bool) -> Response {
@@ -368,6 +407,7 @@ pub fn multipart_boundary(headers: &HeaderMap) -> Result<String, Response> {
 pub struct Fields {
     pub expires: Option<String>,
     pub unpack: Option<bool>,
+    pub description: Option<String>,
 }
 
 /// Stream a multipart body's `file` parts into `st` (whose quota caps the
@@ -415,6 +455,9 @@ pub async fn receive_multipart(
         match field.name().unwrap_or("") {
             "expires" => fields.expires = Some(field.text().await.map_err(multipart_error)?),
             "unpack" => fields.unpack = parse_bool(&field.text().await.map_err(multipart_error)?),
+            "description" => {
+                fields.description = Some(field.text().await.map_err(multipart_error)?)
+            }
             "file" | "files" | "file[]" => {
                 let raw = field.file_name().unwrap_or("").to_string();
                 let rel = sanitize_path(&raw)
@@ -461,7 +504,7 @@ pub async fn receive_raw(
 }
 
 /// `POST /api/upload` (multipart): `file` (repeatable; filename may carry a
-/// relative path), optional `expires`, `unpack`. JSON reply, `?format=text`
+/// relative path), optional `expires`, `unpack`, `description`. JSON reply, `?format=text`
 /// for just the URL.
 async fn upload_multipart(
     State(state): State<Shared>,
@@ -470,7 +513,7 @@ async fn upload_multipart(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if let Err(r) = check_upload_auth(&state.cfg, &headers) {
+    if let Err(r) = check_upload_auth(&state.cfg, &access, &headers) {
         return r;
     }
     let boundary = match multipart_boundary(&headers) {
@@ -486,6 +529,7 @@ async fn upload_multipart(
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
+    st.set_owner(access.owner());
     let fields = match receive_multipart(
         cfg,
         boundary,
@@ -507,6 +551,12 @@ async fn upload_multipart(
     let unpack = fields
         .unpack
         .or_else(|| q.unpack.as_deref().and_then(parse_bool));
+    st.set_description(
+        fields
+            .description
+            .or_else(|| description_of(&q, &headers))
+            .as_deref(),
+    );
     let ttl = match ttl(&state.cfg, expires.as_deref()) {
         Ok(t) => t,
         Err(m) => {
@@ -533,7 +583,7 @@ async fn upload_put(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if let Err(r) = check_upload_auth(&state.cfg, &headers) {
+    if let Err(r) = check_upload_auth(&state.cfg, &access, &headers) {
         return r;
     }
     let Some(rel) = sanitize_path(&name) else {
@@ -557,6 +607,8 @@ async fn upload_put(
         Ok(s) => s,
         Err(e) => return upload_error(e.into()),
     };
+    st.set_owner(access.owner());
+    st.set_description(description_of(&q, &headers).as_deref());
     if let Err(e) = receive_raw(&state.cfg, body, &mut st, &rel).await {
         state.store.abort(st);
         return upload_error(e);
@@ -589,11 +641,17 @@ async fn delete_share(
     }
 }
 
-async fn index(State(state): State<Shared>, Extension(access): Extension<Access>) -> Html<String> {
+async fn index(State(state): State<Shared>, Extension(access): Extension<Access>) -> Response {
     let cfg = &state.cfg;
     let conf = serde_json::json!({
         "uploadAllowed": access.write,
-        "tokenRequired": cfg.upload_token.is_some(),
+        // Logged-in users upload with their session, not the shared token.
+        "tokenRequired": cfg.upload_token.is_some() && access.user.is_none() && !cfg.require_login,
+        "login": state.oidc.is_some(),
+        "requireLogin": cfg.require_login,
+        "user": access.user.as_ref().map(|u| serde_json::json!({
+            "name": u.name, "upload": u.roles.upload, "admin": u.roles.admin,
+        })),
         "defaultExpiry": cfg.default_expiry.as_secs(),
         "maxExpiry": cfg.max_expiry.as_secs(),
         "maxUpload": cfg.max_upload,
@@ -601,7 +659,20 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         "persistToken": cfg.split_hosts() || cfg.content_sandbox,
         "version": env!("CARGO_PKG_VERSION"),
     });
-    Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string()))
+    // The user name comes from the identity provider: keep it inert.
+    let page = Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string().replace('<', "\\u003c")));
+    // The page shows who is logged in and offers their actions: never from
+    // a cache, never in another site's frame (clickjacking).
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::REFERRER_POLICY, "same-origin"),
+        ],
+        page,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

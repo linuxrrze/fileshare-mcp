@@ -1,7 +1,17 @@
-//! Network-based access: clients in `WRITE_ALLOWED_NETS` may upload and
-//! delete, everyone else gets read-only access. Behind a reverse proxy the
-//! client address comes from `X-Forwarded-For`, believed only when the TCP
-//! peer is in `TRUSTED_PROXIES`.
+//! Per-request access: who the client is (network, logged-in user) and
+//! whether it may write.
+//!
+//! - Network: clients in `WRITE_ALLOWED_NETS` may upload and delete,
+//!   everyone else gets read-only access. Behind a reverse proxy the client
+//!   address comes from `X-Forwarded-For`, believed only when the TCP peer
+//!   is in `TRUSTED_PROXIES`.
+//! - Users (with OIDC): a session cookie or a personal access token
+//!   (`Authorization: Bearer fsp_...`) names the user. A user whose groups
+//!   allow uploads may write from any network; with `REQUIRE_LOGIN` only
+//!   such users may.
+//! - Cookie requests that change something must come from the app's own
+//!   origin (`Origin` header): the session cookie alone is no proof of
+//!   intent, and uploaded pages on the content host are same-site.
 
 use std::{
     fmt,
@@ -15,7 +25,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::Shared;
+use crate::{
+    Shared,
+    oidc::{cookie, cookies},
+    upload::bearer,
+    users::{PAT_PREFIX, Principal, Via},
+};
 
 /// An IPv4 or IPv6 network (`10.0.0.0/8`, `fd00::/8`, or a single address).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,11 +139,20 @@ pub fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[Net]) -> 
 }
 
 /// Per-request access decision, set by [`layer`] as a request extension.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Access {
     pub client: Option<IpAddr>,
     /// May upload and delete shares.
     pub write: bool,
+    /// The logged-in user, if any.
+    pub user: Option<Principal>,
+}
+
+impl Access {
+    /// Owner to record on what this request creates.
+    pub fn owner(&self) -> Option<String> {
+        self.user.as_ref().map(|u| u.uid.clone())
+    }
 }
 
 impl fmt::Display for Access {
@@ -142,6 +166,75 @@ impl fmt::Display for Access {
 
 pub const READ_ONLY_MSG: &str =
     "read-only access: uploads and deletes are only allowed from WRITE_ALLOWED_NETS";
+pub const LOGIN_MSG: &str = "login required: log in, or use a personal access token";
+pub const NO_UPLOAD_MSG: &str = "your account may not upload (missing group membership)";
+
+/// The user a request authenticates as. `Err` = a credential was given but
+/// is invalid (answered with 401 rather than silently ignored).
+#[allow(clippy::result_large_err)] // only on the cold rejection path
+fn principal(st: &Shared, req: &Request) -> Result<Option<Principal>, Response> {
+    let Some(oidc) = &st.oidc else {
+        return Ok(None);
+    };
+    let policy = oidc.policy();
+    let h = req.headers();
+    if let Some(tok) = bearer(h).filter(|t| t.starts_with(PAT_PREFIX)) {
+        let invalid = || {
+            (
+                StatusCode::UNAUTHORIZED,
+                [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+                "invalid, expired or revoked access token\n",
+            )
+                .into_response()
+        };
+        let pat = st.users.check_pat(tok).ok_or_else(invalid)?;
+        // The token acts with the groups of its user's latest login.
+        let user = st.users.user(&pat.uid).ok_or_else(invalid)?;
+        if !policy.may_login(&user.groups) {
+            return Err(invalid());
+        }
+        return Ok(Some(Principal {
+            roles: policy.roles(&user.groups),
+            uid: user.uid,
+            name: user.name,
+            via: Via::Pat(pat.id),
+        }));
+    }
+    // MCP authenticates by header only, never by cookie.
+    if req.uri().path().starts_with("/mcp") {
+        return Ok(None);
+    }
+    let c = cookies(&st.cfg.public_url);
+    Ok(cookie(h, c.session)
+        .and_then(|v| st.users.session(v))
+        .filter(|s| policy.may_login(&s.groups))
+        .map(|s| Principal {
+            roles: policy.roles(&s.groups),
+            uid: s.uid,
+            name: s.name,
+            via: Via::Session,
+        }))
+}
+
+/// A state-changing cookie request is only accepted from the app's own
+/// origin. Browsers send `Origin` on every cross-origin request and on all
+/// same-origin non-GET ones; `Sec-Fetch-Site` is the fallback.
+fn same_origin(st: &Shared, h: &HeaderMap) -> bool {
+    match h
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(o) => o.eq_ignore_ascii_case(&st.cfg.public_url),
+        None => h
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v == "same-origin"),
+    }
+}
+
+fn safe_method(m: &Method) -> bool {
+    [Method::GET, Method::HEAD, Method::OPTIONS].contains(m)
+}
 
 /// Works out [`Access`] for every request and refuses writes to `/api/*`
 /// (uploads, deletes) from read-only clients. `/mcp` checks it per tool,
@@ -153,15 +246,50 @@ pub async fn layer(State(st): State<Shared>, mut req: Request, next: Next) -> Re
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let client = client_ip(peer, req.headers(), &cfg.trusted_proxies);
-    let write = cfg.write_nets.is_empty() || client.is_some_and(|ip| in_any(&cfg.write_nets, ip));
-    let access = Access { client, write };
-    if !write
-        && req.uri().path().starts_with("/api/")
-        && ![Method::GET, Method::HEAD, Method::OPTIONS].contains(req.method())
+    let user = match principal(&st, &req) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if user.as_ref().is_some_and(|u| u.via == Via::Session)
+        && !safe_method(req.method())
+        && !same_origin(&st, req.headers())
     {
-        tracing::debug!(client = %access, path = req.uri().path(), "write refused: read-only client");
-        return (StatusCode::FORBIDDEN, format!("{READ_ONLY_MSG}\n")).into_response();
+        tracing::debug!(
+            path = req.uri().path(),
+            "cookie request from a foreign origin refused"
+        );
+        return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
     }
+    let net_ok = cfg.write_nets.is_empty() || client.is_some_and(|ip| in_any(&cfg.write_nets, ip));
+    let write = match &user {
+        Some(u) if u.roles.upload => true,
+        _ => !cfg.require_login && net_ok,
+    };
+    let path = req.uri().path();
+    // /api/me manages the user's own things and checks the user itself.
+    if !write
+        && path.starts_with("/api/")
+        && !path.starts_with("/api/me")
+        && !safe_method(req.method())
+    {
+        let msg = match &user {
+            Some(_) => NO_UPLOAD_MSG,
+            None if cfg.require_login => LOGIN_MSG,
+            None => READ_ONLY_MSG,
+        };
+        tracing::debug!(client = %client.map(|c| c.to_string()).unwrap_or_default(), path, "write refused");
+        let status = if user.is_none() && cfg.require_login {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        return (status, format!("{msg}\n")).into_response();
+    }
+    let access = Access {
+        client,
+        write,
+        user,
+    };
     req.extensions_mut().insert(access);
     next.run(req).await
 }

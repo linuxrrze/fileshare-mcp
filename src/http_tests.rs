@@ -41,12 +41,17 @@ pub fn state_with(dir: &std::path::Path, tweak: impl FnOnce(&mut Config)) -> Sha
         mcp_max_body: 1 << 20,
         sweep_interval: Duration::from_secs(60),
         drop_grace: Duration::from_secs(1800),
+        oidc: None,
+        require_login: false,
+        session_ttl: Duration::from_secs(3600),
+        pat_max_ttl: Duration::from_secs(86400 * 365),
     };
     tweak(&mut cfg);
-    AppState::new(cfg, Store::new(dir).unwrap())
+    cfg.check().unwrap();
+    AppState::new(cfg, Store::new(dir).unwrap()).unwrap()
 }
 
-async fn send(app: &Router, req: Request<Body>) -> Response {
+pub async fn send(app: &Router, req: Request<Body>) -> Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
@@ -488,7 +493,9 @@ async fn mcp_requires_api_key_when_set() {
                 "create_drop",
                 "create_share",
                 "delete_share",
+                "list_my_shares",
                 "list_share",
+                "prepare_upload",
                 "read_file"
             ]
         );
@@ -1405,4 +1412,85 @@ async fn mcp_create_drop() {
         r["result"]["isError"] == true || r.get("error").is_some(),
         "{r}"
     );
+}
+
+// ------------------------------------------------------------ descriptions
+
+#[tokio::test]
+async fn descriptions_on_every_upload_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state_with(tmp.path(), |_| {});
+    let app = app(st.clone());
+    let desc_of = |r: &Value| {
+        let token = r["token"].as_str().unwrap();
+        st.store.load(token).unwrap().description
+    };
+
+    // multipart field (wins over the query), cleaned to one line
+    let body = multipart(&[
+        ("description", None, "  Q3 report\n draft \u{7} ".as_bytes()),
+        ("file", Some("index.html"), b"<p>hi"),
+    ]);
+    let mut r = post_multipart(body, None);
+    *r.uri_mut() = "/api/upload?description=from-query".parse().unwrap();
+    let r = send(&app, r).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let j: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    assert_eq!(j["description"], "Q3 report draft");
+    assert_eq!(desc_of(&j).as_deref(), Some("Q3 report draft"));
+
+    // PUT: query, else the X-Description header (UTF-8); none at all
+    let r = send(
+        &app,
+        put(
+            "a.txt",
+            "?format=json&description=Rechnung%20M%C3%A4rz",
+            b"x",
+        ),
+    )
+    .await;
+    let j: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    assert_eq!(desc_of(&j).as_deref(), Some("Rechnung März"));
+    let mut r = put("b.txt", "?format=json", b"x");
+    r.headers_mut().insert(
+        "x-description",
+        axum::http::HeaderValue::from_bytes("Grüße".as_bytes()).unwrap(),
+    );
+    let j: Value = serde_json::from_str(&body_string(send(&app, r).await).await).unwrap();
+    assert_eq!(desc_of(&j).as_deref(), Some("Grüße"));
+    let j: Value = serde_json::from_str(
+        &body_string(send(&app, put("c.txt", "?format=json&description=%20", b"x")).await).await,
+    )
+    .unwrap();
+    assert!(j.get("description").is_none());
+    assert_eq!(desc_of(&j), None);
+
+    // capped at 200 characters
+    let long = "x".repeat(300);
+    let j: Value = serde_json::from_str(
+        &body_string(
+            send(
+                &app,
+                put("d.txt", &format!("?format=json&description={long}"), b"x"),
+            )
+            .await,
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(desc_of(&j).unwrap().chars().count(), 200);
+
+    // an upload link passes its description on to the share it fills
+    let r = send(&app, create_drop("?description=Tax%20documents")).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let d: Value = serde_json::from_str(&body_string(r).await).unwrap();
+    assert_eq!(d["description"], "Tax documents");
+    let path = app_path(d["upload_url"].as_str().unwrap());
+    let r = send(
+        &app,
+        drop_multipart(&path, multipart(&[("file", Some("t.pdf"), b"PDF")])),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert_eq!(desc_of(&d).as_deref(), Some("Tax documents"));
 }

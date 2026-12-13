@@ -40,9 +40,26 @@ const INSTRUCTIONS: &str = "Temporary file sharing. create_share uploads one or 
 base64) and returns an unguessable URL that expires: links are temporary, never permanent download links, \
 so tell the user when they stop working (expires_at). HTML shares render in the browser and relative \
 links between files of one share work (e.g. index.html + img/logo.png). Every byte passed through \
-these tools goes through your context window: for large or binary files on disk prefer the HTTP API \
-(`curl -T <file> <PUBLIC_URL>/api/upload/<name>` prints the URL). To receive files from someone \
+these tools goes through your context window: for large or binary files on disk call prepare_upload \
+and run the curl command it returns (no credentials needed in the shell; the share belongs to the \
+same user as this connection, so it shows in list_my_shares). To receive files from someone \
 else, create_drop makes an anonymous upload link.";
+
+/// How long a `prepare_upload` link waits for its first file.
+const PREPARE_WINDOW: &str = "15m";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PrepareUploadArgs {
+    #[schemars(
+        description = "How long the share is kept after the upload, like `24h`, `7d` (default: server default, capped at server maximum)"
+    )]
+    pub expires: Option<String>,
+    #[schemars(
+        description = "Short description of the share (what it is, e.g. `Q3 report draft`), shown in the user's share list instead of a file name; max 200 characters. Recommended."
+    )]
+    #[serde(default)]
+    pub description: Option<String>,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct McpFile {
@@ -66,6 +83,11 @@ pub struct CreateShareArgs {
         description = "Lifetime like `30m`, `24h`, `7d` (default: server default, capped at server maximum); the share and its URL are gone afterwards"
     )]
     pub expires: Option<String>,
+    #[schemars(
+        description = "Short description of the share (what it is, e.g. `Q3 report draft`), shown in the user's share list instead of a file name; max 200 characters. Recommended."
+    )]
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -82,6 +104,14 @@ pub struct ReadFileArgs {
     pub url: String,
     #[schemars(description = "Path inside the share, if `url` is only the share URL or token")]
     pub path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ListMineArgs {
+    #[schemars(description = "created (default), expires, size, files or name")]
+    pub sort: Option<String>,
+    #[schemars(description = "asc or desc")]
+    pub order: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -130,9 +160,10 @@ fn internal(what: &str, e: impl std::fmt::Display) -> ErrorData {
 /// The access decision of the HTTP request carrying this tool call (set by
 /// `access::layer`); missing counts as read-only.
 fn access(parts: &Parts) -> Access {
-    parts.extensions.get::<Access>().copied().unwrap_or(Access {
+    parts.extensions.get::<Access>().cloned().unwrap_or(Access {
         client: None,
         write: false,
+        user: None,
     })
 }
 
@@ -143,6 +174,23 @@ fn require_write(parts: &Parts) -> Result<Access, ErrorData> {
     } else {
         tracing::debug!(client = %a, "mcp write refused: read-only client");
         Err(err(READ_ONLY_MSG))
+    }
+}
+
+/// May this call create shares or links? Logged-in (token) users by their
+/// groups; with REQUIRE_LOGIN nobody else; an open /mcp must not get around
+/// a protected upload API.
+fn require_upload(cfg: &crate::Config, a: &Access) -> Result<(), ErrorData> {
+    match &a.user {
+        Some(u) if u.roles.upload => Ok(()),
+        Some(_) => Err(err(crate::access::NO_UPLOAD_MSG)),
+        None if cfg.require_login => Err(err(
+            "login required: connect with a personal access token (Authorization: Bearer fsp_...)",
+        )),
+        None if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() => Err(err(
+            "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP uploads",
+        )),
+        None => Ok(()),
     }
 }
 
@@ -171,7 +219,7 @@ impl FileShareMcp {
         description = "Create a new share from one or more files and return its URL, \
 expiry and delete_token. The link is temporary: it stops working at expires_at, so tell the \
 user when it expires. HTML renders inline; relative links between files of the share work. \
-Content passes through your context: use the HTTP API (curl) for large files. \
+Content passes through your context: for files on disk use prepare_upload. \
 Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
     )]
     async fn create_share(
@@ -181,12 +229,7 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
     ) -> Result<CallToolResult, ErrorData> {
         let client = require_write(&parts)?;
         let cfg = &self.state.cfg;
-        if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() {
-            // Don't let an open /mcp bypass a protected upload API.
-            return Err(err(
-                "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP uploads",
-            ));
-        }
+        require_upload(cfg, &client)?;
         if args.files.is_empty() {
             return Err(err("files must not be empty"));
         }
@@ -210,8 +253,12 @@ Refused for clients outside the server's WRITE_ALLOWED_NETS (read-only access)."
         }
         let store = self.state.store.clone();
         let (max, max_files) = (cfg.max_upload, cfg.max_files);
+        let owner = client.owner();
+        let description = args.description.clone();
         let created = tokio::task::spawn_blocking(move || {
             let mut st = store.begin(max, max_files)?;
+            st.set_owner(owner);
+            st.set_description(description.as_deref());
             for (rel, data) in &decoded {
                 if let Err(e) = st.put_bytes(rel, data) {
                     store.abort(st);
@@ -245,18 +292,84 @@ and delete_token. Refused for clients outside the server's WRITE_ALLOWED_NETS."
         Parameters(args): Parameters<DropParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let client = require_write(&parts)?;
-        let cfg = &self.state.cfg;
-        if cfg.upload_token.is_some() && cfg.mcp_api_key.is_none() {
-            return Err(err(
-                "uploads require UPLOAD_TOKEN; set MCP_API_KEY on the server to allow MCP upload links",
-            ));
-        }
-        let r = create_drop(&self.state, &args).await.map_err(|e| match e {
-            CreateError::Bad(m) => err(m),
-            CreateError::Io(e) => internal("create_drop storage", e),
-        })?;
+        require_upload(&self.state.cfg, &client)?;
+        let r = create_drop(&self.state, &args, client.owner())
+            .await
+            .map_err(|e| match e {
+                CreateError::Bad(m) => err(m),
+                CreateError::Io(e) => internal("create_drop storage", e),
+            })?;
         tracing::info!(drop = %&r.upload_token[..6], token = %&r.token[..6], client = %client, "upload link created via MCP");
         Ok(json_result(serde_json::to_value(&r).unwrap_or_default()))
+    }
+
+    #[tool(
+        description = "Upload files from disk without passing them through your context: \
+returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>/`). The \
+first upload must start within 15 minutes; more files can follow for the grace period \
+(grace_seconds), then the link closes. Files can't be replaced. The files appear at \
+share_url, kept for `expires` after the latest upload, and the share belongs to the user of \
+this connection (personal access token) like create_share. Tell the user share_url and \
+when it expires; keep delete_token."
+    )]
+    async fn prepare_upload(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<PrepareUploadArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let client = require_write(&parts)?;
+        require_upload(&self.state.cfg, &client)?;
+        let p = DropParams {
+            expires: Some(PREPARE_WINDOW.into()),
+            keep: args.expires,
+            max_size: None,
+            max_files: None,
+            description: args.description,
+        };
+        let r = create_drop(&self.state, &p, client.owner())
+            .await
+            .map_err(|e| match e {
+                CreateError::Bad(m) => err(m),
+                CreateError::Io(e) => internal("prepare_upload storage", e),
+            })?;
+        tracing::info!(drop = %&r.upload_token[..6], token = %&r.token[..6], client = %client, "upload prepared via MCP");
+        let u = &r.upload_url;
+        let mut v = serde_json::to_value(&r).unwrap_or_default();
+        v["how_to_upload"] = serde_json::json!({
+            "one_file": format!("curl -fsS -T <file> {u}/"),
+            "one_file_at_path": format!("curl -fsS -T <file> {u}/<dir/name.ext>"),
+            "several_files": format!("curl -fsS -T '{{<file1>,<file2>}}' {u}/"),
+            "notes": "Run in a shell that can reach the URL. Each file is uploaded once (a \
+        name can't be replaced). For a web page, upload index.html and its assets with their \
+        relative paths. Then give the user share_url.",
+        });
+        Ok(json_result(v))
+    }
+
+    #[tool(
+        description = "List the shares and open upload links of the user whose personal access \
+token this connection uses: name, URL, file count, size, created and expires_at (end of life). \
+`sort`: created (default), expires, size, files or name; `order`: asc or desc."
+    )]
+    async fn list_my_shares(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<ListMineArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let a = access(&parts);
+        let u = a.user.as_ref().ok_or_else(|| {
+            err("needs a personal access token (Authorization: Bearer fsp_...) to know whose shares to list")
+        })?;
+        let v = crate::me::owned_items(
+            &self.state,
+            u,
+            false,
+            args.sort.as_deref(),
+            args.order.as_deref(),
+        )
+        .await
+        .map_err(|e| internal("list_my_shares", e))?;
+        Ok(json_result(serde_json::to_value(&v).unwrap_or_default()))
     }
 
     #[tool(description = "List the files of a share (path, size, mime type, URL) and its expiry.")]
@@ -279,6 +392,7 @@ and delete_token. Refused for clients outside the server's WRITE_ALLOWED_NETS."
             .collect();
         Ok(json_result(serde_json::json!({
             "share_url": cfg.share_url(&token),
+            "description": meta.description,
             "expires_at": humantime::format_rfc3339_seconds(std::time::UNIX_EPOCH + std::time::Duration::from_secs(meta.expires_at)).to_string(),
             "files": files,
         })))
@@ -379,7 +493,13 @@ impl ServerHandler for FileShareMcp {
 /// Optional API key (`Authorization: Bearer` or `X-API-Key`), same
 /// convention as the repo's mcp-gateway.
 async fn mcp_auth(State(st): State<Shared>, req: Request, next: Next) -> Response {
-    if let Some(want) = &st.cfg.mcp_api_key {
+    // A valid personal access token (checked by the access layer) is as
+    // good as the API key.
+    let has_user = req
+        .extensions()
+        .get::<Access>()
+        .is_some_and(|a| a.user.is_some());
+    if let Some(want) = st.cfg.mcp_api_key.as_ref().filter(|_| !has_user) {
         let h = req.headers();
         let got = bearer(h).or_else(|| h.get("x-api-key").and_then(|v| v.to_str().ok()));
         if !got.is_some_and(|g| ct_eq(g, want)) {

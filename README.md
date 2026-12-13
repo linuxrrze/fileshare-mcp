@@ -15,8 +15,9 @@ endpoint for agents. Image: `ghcr.io/linuxrrze/fileshare-mcp`, built by
 - **HTML renders in the browser, and relative links work.** Upload a folder
   or a `.zip` with `index.html` + `img/logo.png`, and the share URL opens the
   page with its images. A single top-level folder in the zip is stripped.
-- **MCP** (`/mcp`, streamable HTTP): `create_share`, `list_share`,
-  `read_file`, `delete_share`.
+- **MCP** (`/mcp`, streamable HTTP): `create_share`, `prepare_upload`,
+  `list_share`, `read_file`, `delete_share`, `create_drop`,
+  `list_my_shares`.
 
 Why not an existing tool: MicroBin's IDs come from a counter (guessable),
 PsiTransfer always sends files as downloads, Firefox-Send forks are
@@ -58,6 +59,65 @@ and fonts load. Anyone who can send those requests already has the URL.
 Ideally put `CONTENT_URL` on its own registrable domain, not a subdomain of
 your homelab domain. With the sandbox on this matters much less.
 
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph clients["Who connects"]
+        direction TB
+        user["Logged-in user<br/>(browser)"]
+        anon["Anonymous uploader<br/>(browser, curl)"]
+        script["Script / CI"]
+        agent["MCP client / agent"]
+        recip["Upload-link recipient"]
+        viewer["Anyone with a share link"]
+    end
+
+    subgraph app["App host: PUBLIC_URL"]
+        direction TB
+        pages["/ and /me<br/>pages"]
+        api["/api/upload, /api/drop<br/>/api/share, /api/me/*"]
+        drop["/d/#lt;token#gt;<br/>upload link page"]
+        mcp["/mcp"]
+        auth["/auth/login<br/>/auth/callback"]
+    end
+
+    content["Content host: CONTENT_URL<br/>/s/#lt;token#gt;/… read only, sandboxed"]
+    idp[("OIDC provider<br/>(optional)")]
+    data[("DATA_DIR<br/>shares, upload links,<br/>users, sessions, tokens")]
+
+    user -- "session cookie<br/>writes need the app's Origin" --> pages
+    user -- "session cookie" --> api
+    user -. "1 login redirect" .-> idp
+    idp -. "2 code + state" .-> auth
+    auth -- "3 code exchange, keys,<br/>userinfo (server to server)" --> idp
+    anon -- "no credentials<br/>WRITE_ALLOWED_NETS, UPLOAD_TOKEN" --> api
+    script -- "Bearer fsp_… (PAT)<br/>or UPLOAD_TOKEN" --> api
+    agent -- "Bearer fsp_… (PAT)<br/>or MCP_API_KEY" --> mcp
+    recip -- "token in the link,<br/>no login" --> drop
+    viewer -- "token in the link" --> content
+    app --> data
+    content --> data
+```
+
+**Access methods:**
+
+| Method | Credential | Where | Allows |
+| --- | --- | --- | --- |
+| Share link | the 26-character token in the URL | content host, `/s/<token>/…` | reading that share until it expires |
+| Upload link | the token in the URL | `/d/<token>` | uploading into that one link while it's open (see "Upload links") |
+| Delete token | `X-Delete-Token` (returned on upload) | `DELETE /api/share/<token>` | deleting that share |
+| Personal access token | `Authorization: Bearer fsp_…` | `/api/*`, `/mcp` | what its user may do (upload role, own shares); not token management |
+| Browser login | session cookie, after OIDC login | `/`, `/me`, `/api/*` | upload (`OIDC_UPLOAD_GROUPS`), list and delete own shares, manage tokens; admins: everyone's shares |
+| `MCP_API_KEY` | `Authorization: Bearer …` or `X-API-Key` | `/mcp` | the MCP tools without a user: shares it creates have no owner |
+| Anonymous | none; `UPLOAD_TOKEN` if set | `/`, `/api/upload`, `/api/drop` | uploading from `WRITE_ALLOWED_NETS`; off with `REQUIRE_LOGIN` |
+
+Credentials don't cross over: `/mcp` ignores the session cookie, the
+content host never receives it (`__Host-` cookie on the app host), and an
+access token can't create or revoke tokens. The OIDC provider is only
+needed for browser logins. Tokens, share links and upload links work while
+it's down.
+
 ## Usage
 
 ### Web
@@ -65,14 +125,22 @@ Open `PUBLIC_URL`, drop files or a folder, choose how long the link lasts,
 then copy the link. The page can also delete the share again. To collect
 files from someone else, use **Request files** (see [Upload links](#upload-links-receiving-files)).
 
+<p align="center">
+  <img src="docs/screenshots/upload.png" width="480" alt="Upload page after an upload: description field, expiry, share link with copy and delete buttons, and the Request files card below">
+  <img src="docs/screenshots/request-files.png" width="380" alt="Request files card: an upload link to send to someone and the private link to the files they upload">
+</p>
+
 ### curl
 ```sh
 # one file -> prints the URL (delete token in the X-Delete-Token response header)
 curl -T report.pdf https://share.example.de/api/upload/report.pdf
 curl -T report.pdf "https://share.example.de/api/upload/report.pdf?expires=7d"
+# with a description (shown on /me instead of the file name)
+curl -T report.pdf --url-query "description=Q3 report draft" https://share.example.de/api/upload/report.pdf
 
 # multipart, several files / relative paths, JSON reply
 curl -F file=@index.html -F "file=@logo.png;filename=img/logo.png" -F expires=24h \
+     -F "description=Landing page draft" \
      https://share.example.de/api/upload
 
 # a whole HTML site: zip it, upload, open the printed share URL
@@ -85,15 +153,22 @@ curl -X DELETE -H "X-Delete-Token: <delete token>" https://share.example.de/api/
 
 | Endpoint | Notes |
 | --- | --- |
-| `POST /api/upload` | multipart. `file` (repeatable; the filename may contain `dir/x.png`), `expires`, `unpack`. Replies with JSON (`url`, `share_url`, `token`, `expires_at`, `delete_url`, `delete_token`, `files`); `?format=text` gives just the URL. |
-| `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header. Replies with the URL; `?format=json` gives the JSON. |
+| `POST /api/upload` | multipart. `file` (repeatable; the filename may contain `dir/x.png`), `expires`, `unpack`, `description`. Replies with JSON (`url`, `share_url`, `token`, `expires_at`, `delete_url`, `delete_token`, `files`); `?format=text` gives just the URL. |
+| `PUT /api/upload/<name>` | Raw body. `?expires=` or `X-Expires:` header; `?description=` or `X-Description:` header (UTF-8). Replies with the URL; `?format=json` gives the JSON. |
 | `DELETE /api/share/<token>` | Header `X-Delete-Token`. |
-| `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`. Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
+| `POST /api/drop` | Creates an upload link. Query: `expires`, `keep`, `max_size`, `max_files`, `description` (passed on to the share it fills). Replies with JSON (`upload_url`, `upload_expires_at`, `share_url`, `token`, `keep_seconds`, `grace_seconds`, `max_size`, `max_files`, `cancel_url`, `delete_url`, `delete_token`). `?format=text` gives just the upload URL, plus `X-Share-URL` and `X-Delete-Token` headers. |
 | `DELETE /api/drop/<upload token>` | Closes the link; files already uploaded stay. Header `X-Delete-Token`. |
 | `GET /d/<upload token>` | Upload page for the recipient. |
 | `POST /d/<upload token>` / `PUT /d/<upload token>/<name>` | Anonymous upload: multipart `file` (repeatable), or a raw body. Replies with what was received and `closes_at`. |
 | `GET /s/<token>/[path]` | Served inline, with the content type from the extension. `index.html` is served for directory URLs. Only the share root lists its files when it has no `index.html`; a subdirectory without one returns 404 ("not found (or expired)", the same answer as for an unknown or expired share). `?download=1` forces a download. |
 | `GET /healthz` | Liveness. |
+
+**Descriptions** name a share in your list on `/me` (otherwise the file
+name is shown, which says little for `index.html`). They are optional, kept
+to one line of at most 200 characters, and can be changed later on `/me` or
+with `PATCH /api/me/shares/<token>`. Anyone who has the share link can read
+the description too (MCP `list_share`); the recipient of an upload link
+doesn't see it.
 
 ### Upload links (receiving files)
 To get files *from* someone, create an upload link and send it to them. On
@@ -162,11 +237,13 @@ claude mcp add --transport http fileshare http://fileshare:8080/mcp
 ```
 | Tool | Does |
 | --- | --- |
-| `create_share {files:[{path, text \| base64}], expires?}` | Creates a share and returns `url`, `share_url`, `delete_token` and `expires_at`. The link is temporary: it stops working at `expires_at` (default `DEFAULT_EXPIRY`, at most `MAX_EXPIRY`). |
+| `create_share {files:[{path, text \| base64}], expires?, description?}` | Creates a share and returns `url`, `share_url`, `delete_token` and `expires_at`. The link is temporary: it stops working at `expires_at` (default `DEFAULT_EXPIRY`, at most `MAX_EXPIRY`). |
 | `list_share {share}` | Lists the files (path, size, mime, URL) and the expiry. |
 | `read_file {url, path?}` | Returns text as text, images as image content, and anything else as a base64 resource. Capped by `MCP_MAX_READ`. |
 | `delete_share {share, delete_token}` | Deletes the share immediately. |
-| `create_drop {expires?, keep?, max_size?, max_files?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
+| `prepare_upload {expires?, description?}` | For files on disk: returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>/`). The bytes never pass through the model, the shell needs no credentials, and the share belongs to the connection's user. The first file must arrive within 15 minutes; more can follow for `DROP_GRACE`. |
+| `create_drop {expires?, keep?, max_size?, max_files?, description?}` | Creates an anonymous upload link (see [Upload links](#upload-links-receiving-files)). Returns `upload_url` to hand out, plus `share_url` and `delete_token` to keep. |
+| `list_my_shares {sort?, order?}` | With a personal access token: your shares and open upload links (URL, expiry, size, files). |
 
 MCP shares are temporary like every other share, never permanent download
 links: after `expires_at` the URL returns 404 and the files are deleted. The
@@ -174,15 +251,21 @@ server's MCP instructions say so ("Temporary file sharing … returns an
 unguessable URL that expires"). When an agent hands a link on, it should
 mention the expiry.
 
-Everything sent through MCP passes through the model's context. For big or
-binary files, have the agent use curl instead. A snippet for
-`~/.claude/CLAUDE.md`:
+Everything sent through `create_share` passes through the model's context.
+For big or binary files on disk the server's MCP instructions point agents
+to `prepare_upload`: the agent gets a short-lived upload URL and sends the
+bytes with curl. With a personal access token on the connection, the share
+belongs to you and shows up on `/me`. A direct
+`curl -T <file> …/api/upload/<name>` from the agent's shell carries no
+credentials, so on an allowed network it creates an *anonymous* share that
+isn't in your list. If your `~/.claude/CLAUDE.md` tells agents to do that,
+replace it, e.g.:
 
 ```markdown
 ## Sharing files
-To share a file, run `curl -sS -T <file> https://share.example.de/api/upload/<name>?expires=24h`;
-it prints the URL. For an HTML page with assets, zip the folder and upload the .zip.
-Small text/HTML can also go through the `fileshare` MCP tools.
+Share files with the `fileshare` MCP tools: small text/HTML with `create_share`,
+files on disk with `prepare_upload` (run the curl command it returns). Tell me
+the share URL and when it expires.
 ```
 
 If `UPLOAD_TOKEN` is set and `MCP_API_KEY` isn't, `create_share` and `create_drop` refuse to
@@ -274,6 +357,130 @@ anonymous instance can be filled up with repeated uploads that last up to
 `MAX_EXPIRY`. For anything reachable from the internet, either set
 `UPLOAD_TOKEN` or `WRITE_ALLOWED_NETS`, or rate-limit `/api/upload` and `/mcp` at the proxy, and keep
 `/data` on a filesystem whose filling up doesn't hurt other services.
+
+## Users and login (OIDC)
+
+Optional. With `OIDC_ISSUER` set, people log in through your identity
+provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
+
+- **Ownership:** shares and upload links created by a logged-in user belong
+  to them. That includes the share an upload link's recipient fills.
+- **My shares** (`/me`, linked from the main page): a sortable, filterable
+  list of your shares and open upload links. It shows the description (or,
+  without one, the file name), file count, size, creation date, end of life
+  (expiry), the link with copy and open buttons, and whether an upload link
+  is still receiving. "edit" changes a share's description. Delete single
+  items, a selection, or everything of yours. Admins can switch to all
+  users' shares, including anonymous ones, and clean those up too.
+- **Personal access tokens** for scripts and agents, created and revoked on
+  `/me`. Send one as `Authorization: Bearer fsp_…` on the upload API, upload
+  links, `/api/me/*` and `/mcp`. What it creates belongs to you. A token is
+  shown once, stored only as a hash, has a lifetime (at most
+  `PAT_MAX_EXPIRY`), and can't create or revoke tokens itself.
+
+<p align="center">
+  <img src="docs/screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, links and delete buttons, and the personal access tokens section with a newly created token">
+</p>
+
+```sh
+curl -H "Authorization: Bearer fsp_…" -T report.pdf https://share.example.de/api/upload/report.pdf
+curl -H "Authorization: Bearer fsp_…" "https://share.example.de/api/me/shares?sort=expires"
+curl -H "Authorization: Bearer fsp_…" -X PATCH -H "Content-Type: application/json" \
+     -d '{"description": "Website v2"}' https://share.example.de/api/me/shares/<token>
+claude mcp add --transport http fileshare https://share.example.de/mcp --header "Authorization: Bearer fsp_…"
+```
+
+**Identity provider setup:** create a confidential OIDC client with the
+redirect URI `<PUBLIC_URL>/auth/callback`. The login uses the authorization
+code flow with PKCE:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant F as fileshare (PUBLIC_URL)
+    participant P as OIDC provider
+    B->>F: GET /auth/login?next=/me
+    F-->>B: 302 to the provider + signed __Host-fs_login cookie<br/>(state, PKCE verifier, nonce, next, valid 10 min)
+    B->>P: authorize (state, PKCE challenge, nonce)
+    P-->>B: login page, then 302 to /auth/callback (code, state)
+    B->>F: GET /auth/callback + login cookie
+    Note over F: cookie signature, age and state must match
+    F->>P: token request (code, PKCE verifier, client secret)
+    P-->>F: ID token (+ access token)
+    Note over F: verify ID token: signature, issuer,<br/>audience, expiry, nonce
+    opt groups claim not in the ID token
+        F->>P: userinfo (access token), sub must match
+    end
+    Note over F: group policy: may log in? upload? admin?
+    F-->>B: 303 to next + __Host-fs_session cookie<br/>(new session, old one of this browser ends)
+```
+
+ Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET`. `PUBLIC_URL` and `OIDC_ISSUER` must be https (plain
+http only on `localhost`/loopback, for testing): fileshare refuses to start
+otherwise. If the provider uses an internal CA, set
+`OIDC_CA_FILE` to its PEM file.
+
+**Groups:** `OIDC_GROUPS_CLAIM` names the claim that carries a user's
+groups. The default is `groups`; dots descend into objects, e.g.
+`realm_access.roles` for Keycloak realm roles. The claim is read from the
+ID token, or from the userinfo endpoint if the token doesn't have it. Some
+providers only send it when asked, so add the scope to `OIDC_SCOPES`
+(e.g. `profile email groups`). Group names are compared exactly. Entra ID
+sends group object IDs.
+
+| Setting | Empty means | Otherwise |
+| --- | --- | --- |
+| `OIDC_ALLOWED_GROUPS` | anyone the provider authenticates may log in | only members of these groups (or of the upload/admin groups) may log in |
+| `OIDC_UPLOAD_GROUPS` | every logged-in user may upload | only members may upload and create upload links; others can still log in, see and clean up their old shares |
+| `OIDC_ADMIN_GROUPS` | nobody is admin | members may list and delete everyone's shares (`/me` → "all users", `?all=1`) |
+
+**How it combines with the other access settings:**
+
+- A logged-in user who may upload can do so **from any network**, without
+  `UPLOAD_TOKEN`: logging in is how people outside `WRITE_ALLOWED_NETS` get
+  write access. Everyone else is handled as before (`WRITE_ALLOWED_NETS`,
+  `UPLOAD_TOKEN`).
+- `REQUIRE_LOGIN=true` turns anonymous uploads off: only logged-in users
+  and their tokens may upload or create upload links. Shares stay readable
+  by link for everyone, and upload links stay anonymous for their
+  recipients. With `MCP_API_KEY`, `/mcp` still connects, but only a
+  personal access token may create shares there.
+- Groups are taken at login. A token acts with its user's groups from their
+  latest login. When a login is refused because the user lost their groups,
+  their sessions end and their tokens stop working. A user removed from the
+  provider entirely keeps working tokens until those expire, so keep
+  `PAT_MAX_EXPIRY` moderate.
+
+**Security model:**
+
+- Sessions are stored on the server (`DATA_DIR/.users/sessions`, named by
+  the hash of the cookie value) and end after `SESSION_TTL`, on logout, or
+  when the same browser logs in again. The `HttpOnly`, `SameSite=Lax`,
+  `Secure` cookie is `__Host-` prefixed, so it is never sent to the content
+  host, and a page there can't plant one with `Domain=`.
+- Login CSRF: the OAuth `state`, PKCE verifier and nonce travel in a
+  `__Host-` login cookie, HMAC-signed with a per-process key and valid for
+  10 minutes. The callback's `state` must match it. Nothing is kept on the
+  server per started login, so a flood of login starts can't lock others
+  out. A restart only cancels logins in progress.
+- The ID token is verified (signature, issuer, audience, expiry, nonce).
+  Signing keys are refetched when verification fails (key rotation).
+  Requests to the provider follow no redirects and, for an https issuer,
+  never use plain http.
+- If the groups come from userinfo and that request fails, the login fails
+  (502). It doesn't count as "no groups", so an outage can't revoke anyone.
+- Error pages show only the provider's error code, never text from the
+  callback URL. The main page and `/me` can't be framed by other sites,
+  and they aren't cached.
+- Cookie-authenticated requests that change something must carry the app's
+  own `Origin`. The content host is usually same-site, so `SameSite` alone
+  wouldn't stop an uploaded page from posting to the API.
+- `/mcp` accepts tokens only, never the session cookie.
+- OIDC requires `CONTENT_URL` on its own hostname or `CONTENT_SANDBOX=true`,
+  so uploaded pages never run on the app's origin. fileshare refuses to
+  start otherwise.
 
 ## Reverse proxy
 
@@ -393,6 +600,15 @@ All settings are environment variables; see `.env.sample`.
 | `CONTENT_SANDBOX` | `true` | Serves shares with a CSP sandbox (see "Two hostnames"). |
 | `SWEEP_INTERVAL` | `5m` | |
 | `DROP_GRACE` | `30m` | How long an upload link stays open for more files after its first upload. |
+| `OIDC_ISSUER` | empty (no login) | Enables login; see "Users and login". |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | – | The OIDC client. Redirect URI: `<PUBLIC_URL>/auth/callback`. |
+| `OIDC_SCOPES` | `profile email` | Requested besides `openid` (space or comma separated). |
+| `OIDC_GROUPS_CLAIM` | `groups` | Claim with the user's groups; dots descend (`realm_access.roles`). |
+| `OIDC_ALLOWED_GROUPS` / `OIDC_UPLOAD_GROUPS` / `OIDC_ADMIN_GROUPS` | empty | See "Users and login". |
+| `OIDC_CA_FILE` | empty | PEM file with extra CA certificates for the provider. |
+| `REQUIRE_LOGIN` | `false` | Uploads and upload links only for logged-in users / their tokens. |
+| `SESSION_TTL` | `12h` | Browser login lifetime. |
+| `PAT_MAX_EXPIRY` | `365d` | Longest lifetime of a personal access token. |
 | `UPLOAD_TOKEN` | empty (anonymous) | If set, uploads need `Authorization: Bearer …`. The web page then asks for it. |
 | `MCP_API_KEY` | empty (open) | If set, `/mcp` needs `Authorization: Bearer …` or `X-API-Key`. `.env.sample` ships the placeholder `CHANGE_ME`; fileshare refuses to start while any secret still contains it (in any letter case). |
 | `WRITE_ALLOWED_NETS` | empty (everyone) | CIDRs/addresses that may upload and delete; others are read-only. |
@@ -440,7 +656,7 @@ PUBLIC_URL=http://app.localhost:8080 CONTENT_URL=http://content.localhost:8080 \
 | File | Used by CI? | Purpose |
 | --- | --- | --- |
 | `Cargo.toml` / `Cargo.lock` | yes | Crate and pinned dependencies. `version` is the image tag. Run `cargo update` to pick up crate fixes, then commit the lock file. |
-| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `filedrop.rs` (upload links), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`, `assets/drop.html`. |
+| `src/` | yes | `main.rs` (config, Host routing, sweeper, `healthcheck` subcommand), `http_tests.rs` (HTTP-level tests), `store.rs` (tokens, staging, zip, expiry), `upload.rs` (app-host API and page), `filedrop.rs` (upload links), `oidc.rs` (login), `users.rs` (sessions, tokens, group policy), `me.rs` (own shares and tokens), `oidc_tests.rs` (login end to end against a mock provider), `serve.rs` (content host), `mcp.rs` (MCP tools), `assets/index.html`, `assets/drop.html`, `assets/me.html`. |
 | `Dockerfile` | yes | `rust:alpine` runs `cargo test`, then `cargo auditable` builds a static musl binary, which goes onto `scratch`. The image holds only the binary, `/data` and the banner text (about 5 MB, 2 files). The binary prints the startup banner itself (`LABEL de.linux-ng.image-banner=builtin`) and is its own healthcheck client. |
 | `.fileshare-base-digest` | yes | Registry digest of the `rust:alpine` build image the last build used. With a scratch final stage, that's the only base. A new digest means a new toolchain and musl, which are linked into the binary. Updated automatically by CI. |
 | `.env.sample` | no | Runtime settings template. Real tokens go only in the local, gitignored `.env`. |
