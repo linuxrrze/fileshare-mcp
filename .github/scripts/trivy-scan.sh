@@ -16,8 +16,8 @@
 # (from the release's trivy_<v>_checksums.txt, Linux-64bit.tar.gz line).
 set -euo pipefail
 
-TRIVY_VERSION=0.76.2
-TRIVY_SHA256=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+TRIVY_VERSION=0.77.0
+TRIVY_SHA256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 
 [ $# -ge 1 ] || { echo "usage: $0 <image:tag> [extra trivy image args...]" >&2; exit 2; }
 IMAGE=$1
