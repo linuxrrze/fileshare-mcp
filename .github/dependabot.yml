@@ -1,0 +1,24 @@
+# Weekly dependency update PRs. Security updates (if enabled in the repo
+# settings) come as separate PRs as soon as an advisory is published.
+# The rust:alpine base digest is tracked separately by the daily scheduled
+# build (.github/scripts/base-digest.sh); Dependabot only bumps the tag.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One PR for all semver-compatible updates; majors get their own PRs.
+      cargo-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
