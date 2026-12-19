@@ -677,6 +677,7 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         "defaultExpiry": cfg.default_expiry.as_secs(),
         "maxExpiry": cfg.max_expiry.as_secs(),
         "maxUpload": cfg.max_upload,
+        "maxFiles": cfg.max_files,
         // Single host and no sandbox: shared pages could read a stored token.
         "persistToken": cfg.split_hosts() || cfg.content_sandbox,
         "version": env!("CARGO_PKG_VERSION"),

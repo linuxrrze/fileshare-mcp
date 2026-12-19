@@ -172,8 +172,14 @@ if (CONF.tokenRequired) {
 function render() {
   $('list').replaceChildren(...picked.map(p => { const li=document.createElement('li'); li.append(Object.assign(document.createElement('span'),{textContent:p.path}),Object.assign(document.createElement('span'),{textContent:human(p.file.size)})); return li; }));
   const total = picked.reduce((a,p)=>a+p.file.size,0);
+  // Check the limits before sending: the server would refuse with 413 only
+  // after the browser has uploaded up to MAX_UPLOAD_SIZE bytes.
+  let problem = '';
+  if (CONF.maxFiles && picked.length > CONF.maxFiles) problem = `Too many files: ${picked.length} (limit ${CONF.maxFiles}).`;
+  else if (CONF.maxUpload && total > CONF.maxUpload) problem = `Too large: ${human(total)} in total (limit ${human(CONF.maxUpload)} per upload).`;
   $('total').textContent = picked.length ? `${picked.length} file(s), ${human(total)}` : '';
-  $('go').disabled = !picked.length;
+  if (problem || $('msg').classList.contains('err')) msg(problem, problem ? 'err' : '');
+  $('go').disabled = !picked.length || !!problem;
 }
 function addFiles(list, useRelative) {
   for (const f of list) picked.push({file:f, path:(useRelative && f.webkitRelativePath) || f.name});

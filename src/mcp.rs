@@ -311,8 +311,9 @@ returns an upload URL and the curl commands to run (`curl -T <file> <upload_url>
 first upload must start within 15 minutes; more files can follow for the grace period \
 (grace_seconds), then the link closes. Files can't be replaced. The files appear at \
 share_url, kept for `expires` after the latest upload, and the share belongs to the user of \
-this connection (personal access token) like create_share. Tell the user share_url and \
-when it expires; keep delete_token."
+this connection (personal access token) like create_share. All files together must stay \
+within max_size bytes and max_files files: check their sizes before running curl. Tell the \
+user share_url and when it expires; keep delete_token."
     )]
     async fn prepare_upload(
         &self,
@@ -341,9 +342,11 @@ when it expires; keep delete_token."
             "one_file": format!("curl -fsS -T <file> {u}/"),
             "one_file_at_path": format!("curl -fsS -T <file> {u}/<dir/name.ext>"),
             "several_files": format!("curl -fsS -T '{{<file1>,<file2>}}' {u}/"),
-            "notes": "Run in a shell that can reach the URL. Each file is uploaded once (a \
-        name can't be replaced). For a web page, upload index.html and its assets with their \
-        relative paths. Then give the user share_url.",
+            "notes": "Before uploading, check the files' sizes (e.g. `du -cb <files>`): \
+        together they must stay within max_size bytes and max_files files, or the upload fails \
+        with 413 after sending the data. Run in a shell that can reach the URL. Each file is \
+        uploaded once (a name can't be replaced). For a web page, upload index.html and its \
+        assets with their relative paths. Then give the user share_url.",
         });
         Ok(json_result(v))
     }
