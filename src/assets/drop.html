@@ -7,21 +7,26 @@
 <meta name="referrer" content="no-referrer">
 <title>Upload files</title>
 <style>
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828}
-@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b}}
+:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--field:#8e8e93}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--field:#7c7c80}}
 *{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
 main{max-width:640px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}
 .sub{color:var(--muted);margin:0 0 24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
-#zone{border:2px dashed var(--line);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+#zone{border:2px dashed var(--field);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
 #zone.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
 #zone strong{display:block;font-size:16px}
 #zone span{color:var(--muted);font-size:13px}
 ul{list-style:none;padding:0;margin:12px 0 0;max-height:240px;overflow:auto}
-li{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid var(--line);font-size:14px;word-break:break-all}
-li span{color:var(--muted);white-space:nowrap}
+li{display:flex;align-items:center;gap:12px;padding:4px 0;border-bottom:1px solid var(--line);font-size:14px;word-break:break-all}
+li .name{flex:1}
+li .size{color:var(--muted);white-space:nowrap}
+button.x{background:transparent;color:var(--muted);padding:0 6px;min-width:24px;min-height:24px;line-height:1}
+button.x:hover{color:var(--err)}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
 button{font:inherit;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
@@ -30,7 +35,6 @@ progress{flex:1;min-width:120px}
 #msg{margin-top:12px;min-height:1.5em}
 #msg.ok{color:var(--ok)}#msg.err{color:var(--err)}
 h2{font-size:15px;margin:20px 0 0}
-#done li span{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -39,17 +43,17 @@ h2{font-size:15px;margin:20px 0 0}
 <p class="sub" id="info"></p>
 <div class="card" id="card">
   <div id="zone" tabindex="0" role="button" aria-label="Choose files">
-    <strong>Drop files or a folder here</strong>
-    <span>or click to choose files</span>
+    <strong id="zoneTitle">Drop files or a folder here</strong>
+    <span id="zoneHint">or click to choose files, or paste</span>
   </div>
   <input type="file" id="pick" multiple hidden>
   <input type="file" id="pickDir" webkitdirectory hidden>
-  <ul id="list"></ul>
+  <ul id="list" aria-label="Files to upload"></ul>
   <div class="row">
     <button id="send" disabled>Upload</button>
     <button id="dir" class="plain" type="button">Choose folder&hellip;</button>
     <button id="clear" class="plain" type="button" hidden>Clear</button>
-    <progress id="prog" max="1" value="0" hidden></progress>
+    <progress id="prog" max="1" value="0" hidden aria-label="Upload progress"></progress>
   </div>
   <div id="msg" role="status"></div>
   <div id="doneBox" hidden>
@@ -87,12 +91,20 @@ function info() {
 
 function msg(text, cls) { $("msg").textContent = text; $("msg").className = cls || ""; }
 
-function row(path, size) {
+function row(path, size, onRemove) {
   const li = document.createElement("li");
-  li.textContent = path;
+  const n = document.createElement("span");
+  n.className = "name"; n.textContent = path;
   const s = document.createElement("span");
-  s.textContent = human(size);
-  li.append(s);
+  s.className = "size"; s.textContent = human(size);
+  li.append(n, s);
+  if (onRemove) {
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "x"; x.textContent = "\u00d7"; x.title = "Remove";
+    x.setAttribute("aria-label", "Remove " + path);
+    x.addEventListener("click", onRemove);
+    li.append(x);
+  }
   return li;
 }
 
@@ -102,7 +114,10 @@ function renderDone() {
 }
 
 function render() {
-  $("list").replaceChildren(...picked.map((p) => row(p.path, p.file.size)));
+  $("list").replaceChildren(...picked.map((p, i) => row(p.path, p.file.size, () => {
+    picked.splice(i, 1); render();
+    ($("list").querySelectorAll("button.x")[Math.min(i, picked.length - 1)] || zone).focus();
+  })));
   const total = picked.reduce((a, p) => a + p.file.size, 0);
   const names = new Set(uploaded.map((f) => f.path));
   $("clear").hidden = !picked.length;
@@ -155,7 +170,18 @@ zone.addEventListener("drop", async (e) => {
   for (const o of out) { picked = picked.filter((p) => p.path !== o.path); picked.push(o); }
   render();
 });
-$("clear").addEventListener("click", () => { picked = []; render(); });
+$("clear").addEventListener("click", () => { picked = []; render(); zone.focus(); });
+if (matchMedia("(hover: none)").matches) { $("zoneTitle").textContent = "Tap to choose files"; $("zoneHint").textContent = "or a folder below"; }
+// A file dropped beside the zone would make the browser open it and lose
+// the page; paste (Ctrl+V) adds copied files or screenshots.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+document.addEventListener("paste", (e) => {
+  const f = e.clipboardData && e.clipboardData.files;
+  if (!zone.hidden && f && f.length) { e.preventDefault(); add(f, false); }
+});
+let busy = false;
+window.addEventListener("beforeunload", (e) => { if (busy) { e.preventDefault(); e.returnValue = ""; } });
 
 function closed() {
   zone.hidden = true; $("send").hidden = true; $("dir").hidden = true; $("clear").hidden = true;
@@ -171,7 +197,16 @@ $("send").addEventListener("click", () => {
   prog.hidden = false; prog.value = 0;
   $("send").disabled = true; $("clear").hidden = true;
   msg("Uploading …");
-  xhr.upload.onprogress = (e) => { if (e.lengthComputable) prog.value = e.loaded / e.total; };
+  busy = true;
+  let shown = -1;
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    prog.value = e.loaded / e.total;
+    // announce in 10 % steps, not on every progress event
+    const pct = Math.floor(100 * e.loaded / e.total);
+    if (pct >= shown + 10 || pct === 100) { shown = pct; msg("Uploading … " + pct + " %"); }
+  };
+  xhr.onloadend = () => { busy = false; };
   xhr.onload = () => {
     prog.hidden = true;
     if (xhr.status === 201) {

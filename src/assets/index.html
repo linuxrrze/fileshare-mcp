@@ -6,30 +6,37 @@
 <meta name="robots" content="noindex,nofollow">
 <title>fileshare</title>
 <style>
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828}
-@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b}}
+:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--field:#8e8e93}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--field:#7c7c80}}
 *{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
 main{max-width:640px;margin:0 auto;padding:32px 16px}
 h1{font-size:22px;margin:0 0 4px}
 .sub{color:var(--muted);margin:0 0 24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
-#drop{border:2px dashed var(--line);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+#drop{border:2px dashed var(--field);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
 #drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
 #drop strong{display:block;font-size:16px}
 #drop span{color:var(--muted);font-size:13px}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
 label{font-size:14px;color:var(--muted)}
-select,input[type=password]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+select,input[type=password]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px}
 button{font:inherit;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
-button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line);font-weight:500}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--field);font-weight:500}
+button.x{background:transparent;color:var(--muted);padding:0 6px;min-width:24px;min-height:24px;font-weight:400;line-height:1}
+button.x:hover{color:var(--err)}
 button:disabled{opacity:.5;cursor:default}
 #list{margin:12px 0 0;padding:0;list-style:none;font-size:14px;max-height:180px;overflow:auto}
-#list li{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid var(--line);word-break:break-all}
-#list li span:last-child{color:var(--muted);white-space:nowrap}
+#list li{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid var(--line);word-break:break-all}
+#list li span:first-child{flex:1}
+#list li span+span{color:var(--muted);white-space:nowrap}
 progress{width:100%;margin-top:14px;display:none}
+.pickrow{margin-top:8px}
+.pickrow button{padding:4px 10px}
 #result{display:none;margin-top:20px}
-#result input{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#result input{width:100%;font:inherit;padding:8px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg)}
 .msg{margin-top:12px;font-size:14px}
 .msg.err{color:var(--err)}.msg.ok{color:var(--ok)}
 .small{font-size:13px;color:var(--muted)}
@@ -39,10 +46,10 @@ progress{width:100%;margin-top:14px;display:none}
 #userbar form{margin:0}
 #userbar button{padding:4px 10px;font-weight:500}
 h2{font-size:17px;margin:0 0 4px}
-input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;width:7em}
+input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px;width:7em}
 input.desc{flex:1;min-width:12em;width:auto}
 #reqResult{display:none;margin-top:16px}
-#reqResult input{width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#reqResult input{width:100%;font:inherit;padding:8px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg)}
 </style>
 </head>
 <body>
@@ -52,12 +59,16 @@ input.desc{flex:1;min-width:12em;width:auto}
 <p class="sub">Share files through a secret link that expires.</p>
 <div class="card">
   <div id="drop" tabindex="0" role="button" aria-label="Choose files">
-    <strong>Drop files or a folder here</strong>
-    <span>or click to choose files &middot; a single .zip is unpacked (good for HTML pages with images)</span>
+    <strong id="dropTitle">Drop files or a folder here</strong>
+    <span><span id="dropHint">or click to choose files, or paste</span> &middot; a single .zip is unpacked (good for HTML pages with images)</span>
   </div>
   <input id="files" type="file" multiple hidden>
   <input id="folder" type="file" webkitdirectory hidden>
-  <ul id="list"></ul>
+  <div class="row pickrow">
+    <button class="ghost" id="pickFolder" type="button">Choose folder&hellip;</button>
+    <button class="ghost" id="clear" type="button" hidden>Clear list</button>
+  </div>
+  <ul id="list" aria-label="Files to upload"></ul>
   <div class="row">
     <label for="desc">Description</label>
     <input id="desc" class="desc" type="text" maxlength="200" placeholder="optional, e.g. Q3 report draft">
@@ -65,15 +76,14 @@ input.desc{flex:1;min-width:12em;width:auto}
   <div class="row">
     <label for="expires">Expires after</label>
     <select id="expires"></select>
-    <button class="ghost" id="pickFolder" type="button">Choose folder&hellip;</button>
   </div>
   <div class="row hidden" id="tokenRow">
     <label for="token">Upload token</label>
     <input id="token" type="password" autocomplete="current-password">
   </div>
   <div class="row"><button id="go" disabled>Upload</button><span class="small" id="total"></span></div>
-  <progress id="prog" max="100" value="0"></progress>
-  <div id="msg" class="msg"></div>
+  <progress id="prog" max="100" value="0" aria-label="Upload progress"></progress>
+  <div id="msg" class="msg" role="status"></div>
   <div id="result">
     <label for="url">Share link</label>
     <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="url" readonly><button id="copy" type="button">Copy</button></div>
@@ -101,7 +111,7 @@ input.desc{flex:1;min-width:12em;width:auto}
     <input id="reqFiles" type="text" inputmode="numeric" placeholder="any">
   </div>
   <div class="row"><button id="reqGo" type="button">Create upload link</button></div>
-  <div id="reqMsg" class="msg"></div>
+  <div id="reqMsg" class="msg" role="status"></div>
   <div id="reqResult">
     <label for="reqUrl">Upload link &ndash; send this</label>
     <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="reqUrl" readonly><button id="reqCopy" type="button">Copy</button></div>
@@ -150,10 +160,10 @@ if (CONF.uploadAllowed === false) {
   card.append(p);
 }
 
-const choices = [['1h',3600],['24h',86400],['7d',604800],['30d',2592000],['90d',7776000]];
-for (const [label, secs] of choices) {
+const choices = [['1h',3600,'1 hour'],['24h',86400,'1 day'],['7d',604800,'7 days'],['30d',2592000,'30 days'],['90d',7776000,'90 days']];
+for (const [value, secs, label] of choices) {
   if (secs > (CONF.maxExpiry || 0)) continue;
-  const o = new Option(label, label); if (secs === CONF.defaultExpiry) o.selected = true; $('expires').add(o);
+  const o = new Option(label, value); if (secs === CONF.defaultExpiry) o.selected = true; $('expires').add(o);
 }
 if (!$('expires').options.length) $('expires').add(new Option('default', ''));
 for (const sel of ['reqExpires', 'reqKeep']) {
@@ -170,7 +180,15 @@ if (CONF.tokenRequired) {
 }
 
 function render() {
-  $('list').replaceChildren(...picked.map(p => { const li=document.createElement('li'); li.append(Object.assign(document.createElement('span'),{textContent:p.path}),Object.assign(document.createElement('span'),{textContent:human(p.file.size)})); return li; }));
+  $('list').replaceChildren(...picked.map((p, i) => {
+    const li = document.createElement('li');
+    const x = Object.assign(document.createElement('button'), {type: 'button', className: 'x', textContent: '\u00d7', title: 'Remove'});
+    x.setAttribute('aria-label', 'Remove ' + p.path);
+    x.onclick = () => { picked.splice(i, 1); render(); ($('list').querySelectorAll('button.x')[Math.min(i, picked.length - 1)] || $('drop')).focus(); };
+    li.append(Object.assign(document.createElement('span'),{textContent:p.path}),Object.assign(document.createElement('span'),{textContent:human(p.file.size)}), x);
+    return li;
+  }));
+  $('clear').hidden = !picked.length;
   const total = picked.reduce((a,p)=>a+p.file.size,0);
   // Check the limits before sending: the server would refuse with 413 only
   // after the browser has uploaded up to MAX_UPLOAD_SIZE bytes.
@@ -181,9 +199,14 @@ function render() {
   if (problem || $('msg').classList.contains('err')) msg(problem, problem ? 'err' : '');
   $('go').disabled = !picked.length || !!problem;
 }
-function addFiles(list, useRelative) {
-  for (const f of list) picked.push({file:f, path:(useRelative && f.webkitRelativePath) || f.name});
+// Adding a file with a path already in the list replaces it instead of
+// sending the same name twice.
+function addPicked(entries) {
+  for (const e of entries) { picked = picked.filter(p => p.path !== e.path); picked.push(e); }
   render();
+}
+function addFiles(list, useRelative) {
+  addPicked([...list].map(f => ({file:f, path:(useRelative && f.webkitRelativePath) || f.name})));
 }
 async function walk(entry, prefix, out) {
   if (entry.isFile) { out.push(await new Promise((res,rej)=>entry.file(f=>res({file:f,path:prefix+f.name}),rej))); return; }
@@ -193,8 +216,21 @@ async function walk(entry, prefix, out) {
 $('drop').onclick = () => $('files').click();
 $('drop').onkeydown = e => { if (e.key==='Enter'||e.key===' ') { e.preventDefault(); $('files').click(); } };
 $('pickFolder').onclick = () => $('folder').click();
-$('files').onchange = e => addFiles(e.target.files, false);
-$('folder').onchange = e => addFiles(e.target.files, true);
+$('files').onchange = e => { addFiles(e.target.files, false); e.target.value = ''; };
+$('folder').onchange = e => { addFiles(e.target.files, true); e.target.value = ''; };
+$('clear').onclick = () => { picked = []; render(); $('drop').focus(); };
+if (matchMedia('(hover: none)').matches) { $('dropTitle').textContent = 'Tap to choose files'; $('dropHint').textContent = 'or a folder below'; }
+// A file dropped beside the drop zone would make the browser open it and
+// lose the page; paste (Ctrl+V) adds copied files or screenshots.
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => e.preventDefault());
+document.addEventListener('paste', e => {
+  if (CONF.uploadAllowed === false || e.target.closest('input,textarea')) return;
+  const f = e.clipboardData && e.clipboardData.files;
+  if (f && f.length) { e.preventDefault(); addFiles(f, false); }
+});
+let busy = false;
+window.addEventListener('beforeunload', e => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
 ['dragenter','dragover'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('over'); }));
 ['dragleave','drop'].forEach(t => $('drop').addEventListener(t, () => $('drop').classList.remove('over')));
 $('drop').addEventListener('drop', async e => {
@@ -206,7 +242,7 @@ $('drop').addEventListener('drop', async e => {
     // a single dropped folder becomes the share root
     const tops = new Set(out.map(o => o.path.split('/')[0]));
     if (items.length === 1 && items[0].isDirectory && tops.size === 1) out.forEach(o => o.path = o.path.slice(o.path.indexOf('/')+1));
-    picked.push(...out); render();
+    addPicked(out);
   } else addFiles(e.dataTransfer.files, false);
 });
 
@@ -224,8 +260,16 @@ $('go').onclick = () => {
     try { tokenStore().setItem('fileshare-token', t); } catch {}
     xhr.setRequestHeader('Authorization', 'Bearer ' + t);
   }
-  $('prog').style.display = 'block'; $('prog').value = 0; $('go').disabled = true; msg('Uploading…');
-  xhr.upload.onprogress = e => { if (e.lengthComputable) $('prog').value = 100*e.loaded/e.total; };
+  $('prog').style.display = 'block'; $('prog').value = 0; $('go').disabled = true; msg('Uploading…'); busy = true;
+  let shown = -1;
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    const pct = Math.floor(100*e.loaded/e.total);
+    $('prog').value = pct;
+    // announce in 10 % steps, not on every progress event
+    if (pct >= shown + 10 || pct === 100) { shown = pct; msg(`Uploading… ${pct} %`); }
+  };
+  xhr.onloadend = () => { busy = false; };
   xhr.onload = () => {
     $('prog').style.display = 'none';
     if (xhr.status === 201) {
@@ -234,7 +278,11 @@ $('go').onclick = () => {
       $('expiry').textContent = `Expires ${new Date(last.expires_at_unix*1000).toLocaleString()}. Anyone with the link can open it.`;
       $('result').style.display = 'block'; msg('Uploaded.', 'ok');
       picked = []; $('desc').value = ''; render();
-    } else { msg(`Upload failed (${xhr.status}): ${xhr.responseText.trim()}`, 'err'); $('go').disabled = false; }
+      $('url').focus(); $('url').select();
+    } else {
+      const hint = xhr.status === 401 && CONF.tokenRequired ? ' Check the upload token.' : '';
+      msg(`Upload failed (${xhr.status}): ${xhr.responseText.trim()}${hint}`, 'err'); $('go').disabled = false;
+    }
   };
   xhr.onerror = () => { $('prog').style.display='none'; msg('Upload failed: network error', 'err'); $('go').disabled = false; };
   xhr.send(fd);
@@ -267,19 +315,28 @@ $('reqGo').onclick = async () => {
       `After the first upload it stays open ${Math.round(req.grace_seconds/60)} minutes for more files, then closes. ` +
       `Files are kept ${$('reqKeep').selectedOptions[0].text} after the latest upload.`;
     $('reqResult').style.display = 'block'; reqMsg('Upload link created.', 'ok');
+    $('reqUrl').focus(); $('reqUrl').select();
   } catch (e) { reqMsg('Failed: ' + e, 'err'); }
   finally { $('reqGo').disabled = false; }
 };
-async function copyField(id) { try { await navigator.clipboard.writeText($(id).value); reqMsg('Link copied.', 'ok'); } catch { $(id).select(); } }
-$('reqCopy').onclick = () => copyField('reqUrl');
-$('reqCopyShare').onclick = () => copyField('reqShare');
+// Copy a field and confirm on the button itself, where the user is looking.
+async function copyField(id, btn, say) {
+  try {
+    await navigator.clipboard.writeText($(id).value);
+    btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy', 2000);
+    say('Link copied.', 'ok');
+  } catch { $(id).focus(); $(id).select(); say('Copying failed: press Ctrl+C (\u2318C) to copy the selected link.', 'err'); }
+}
+for (const f of ['url', 'reqUrl', 'reqShare']) $(f).addEventListener('focus', e => e.target.select());
+$('reqCopy').onclick = () => copyField('reqUrl', $('reqCopy'), reqMsg);
+$('reqCopyShare').onclick = () => copyField('reqShare', $('reqCopyShare'), reqMsg);
 $('reqCancel').onclick = async () => {
   if (!req) return;
   const r = await fetch(`api/drop/${req.upload_token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
   reqMsg(r.ok ? 'Upload link closed. Files already uploaded stay.' : `Close failed (${r.status}): ${(await r.text()).trim()}`, r.ok ? 'ok' : 'err');
 };
 $('reqDel').onclick = async () => {
-  if (!req) return;
+  if (!req || !confirm('Delete the uploaded files and close the upload link? This can\'t be undone.')) return;
   const r = await fetch(`api/share/${req.token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
   if (r.ok || r.status === 404) {
     // deleting the files closes the link as well
@@ -288,9 +345,9 @@ $('reqDel').onclick = async () => {
   } else reqMsg(`Delete failed (${r.status})`, 'err');
 };
 
-$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('url').value); msg('Link copied.', 'ok'); } catch { $('url').select(); } };
+$('copy').onclick = () => copyField('url', $('copy'), msg);
 $('del').onclick = async () => {
-  if (!last) return;
+  if (!last || !confirm('Delete this share now? The link stops working immediately.')) return;
   const r = await fetch(`api/share/${last.token}`, {method:'DELETE', headers:{'X-Delete-Token': last.delete_token}});
   if (r.ok) { $('result').style.display='none'; msg('Deleted.', 'ok'); last = null; } else msg(`Delete failed (${r.status})`, 'err');
 };

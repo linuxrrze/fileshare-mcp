@@ -7,9 +7,10 @@
 <meta name="referrer" content="no-referrer">
 <title>My shares &middot; fileshare</title>
 <style>
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--warn:#b26a00}
-@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--warn:#f0a840}}
+:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--warn:#9a5b00;--field:#8e8e93}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--warn:#f0a840;--field:#7c7c80}}
 *{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
 main{max-width:1100px;margin:0 auto;padding:24px 16px}
 header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
@@ -19,17 +20,18 @@ a{color:var(--accent)}
 h2{font-size:17px;margin:0 0 12px}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}
 button{font:inherit;border:0;border-radius:8px;padding:7px 14px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
-button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line);font-weight:500}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--field);font-weight:500}
 button.danger{background:var(--err);color:#fff}
-button.link{background:none;border:0;padding:0;color:var(--accent);font-weight:400;cursor:pointer}
+button.link{background:none;border:0;padding:2px 4px;margin:0 -4px;min-height:24px;color:var(--accent);font-weight:400;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 button:disabled{opacity:.5;cursor:default}
-input[type=text],input[type=search],select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+input[type=text],input[type=search],select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px}
 .tablewrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 th{color:var(--muted);font-weight:600;white-space:nowrap;user-select:none}
-th.sort{cursor:pointer}
-th.sort:hover{color:var(--fg)}
+th.sort button{all:unset;cursor:pointer;display:inline-flex;gap:4px;align-items:center;min-height:24px}
+th.sort button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+th.sort button:hover{color:var(--fg)}
 th .arrow{font-size:11px}
 td.n{text-align:right;white-space:nowrap}
 td.nowrap{white-space:nowrap}
@@ -42,7 +44,7 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
 .msg{min-height:1.4em;font-size:14px}
 .msg.err{color:var(--err)}.msg.ok{color:var(--ok)}
 #newToken{display:none;margin-top:8px}
-#newToken input{width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+#newToken input{width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg)}
 .empty{padding:16px 0;color:var(--muted)}
 </style>
 </head>
@@ -60,6 +62,7 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
   <div class="row">
     <input id="filter" type="search" placeholder="Filter by name or description" aria-label="Filter by name or description">
     <label class="small" id="allBox" hidden><input type="checkbox" id="all"> all users (admin)</label>
+    <span id="count" class="small" aria-live="polite"></span>
     <span style="flex:1"></span>
     <button class="ghost" id="refresh" type="button">Refresh</button>
     <button class="danger" id="delSel" type="button" disabled>Delete selected</button>
@@ -70,19 +73,19 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
   <table>
     <thead><tr>
       <th><input type="checkbox" id="selAll" aria-label="Select all"></th>
-      <th class="sort" data-k="name">Name <span class="arrow"></span></th>
-      <th class="sort" data-k="files">Files <span class="arrow"></span></th>
-      <th class="sort" data-k="size">Size <span class="arrow"></span></th>
-      <th class="sort" data-k="created">Created <span class="arrow"></span></th>
-      <th class="sort" data-k="expires_at">Expires <span class="arrow"></span></th>
-      <th class="sort" data-k="owner" id="ownerCol" hidden>Owner <span class="arrow"></span></th>
+      <th class="sort" data-k="name"><button type="button">Name <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="files"><button type="button">Files <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="size"><button type="button">Size <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="created"><button type="button">Created <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="expires_at"><button type="button">Expires <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="owner" id="ownerCol" hidden><button type="button">Owner <span class="arrow" aria-hidden="true"></span></button></th>
       <th>Link</th>
       <th></th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
   </div>
-  <div id="empty" class="empty" hidden>Nothing shared right now.</div>
+  <div id="empty" class="empty" hidden></div>
 </section>
 
 <section class="card">
@@ -96,7 +99,7 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
     </select>
     <button id="tokGo" type="button">Create token</button>
   </div>
-  <div id="newToken">
+  <div id="newToken" role="region" aria-label="New token">
     <label class="small" for="tokVal">New token &ndash; copy it now, it won't be shown again</label>
     <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="tokVal" readonly><button id="tokCopy" type="button">Copy</button></div>
   </div>
@@ -156,10 +159,18 @@ async function load() {
   } catch (e) { msg("msg", "Loading failed: " + e.message, "err"); }
 }
 
-function copyBtn(text) {
-  return el("button", { className: "link", type: "button", textContent: "copy", onclick: async () => {
-    try { await navigator.clipboard.writeText(text); msg("msg", "Copied.", "ok"); } catch (_) { prompt("Copy:", text); }
+// Confirm on the button itself, where the user is looking.
+function copied(btn) {
+  const t = btn.textContent;
+  btn.textContent = "copied ✓";
+  setTimeout(() => { btn.textContent = t; }, 2000);
+}
+function copyBtn(text, what) {
+  const b = el("button", { className: "link", type: "button", textContent: "copy", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); copied(b); msg("msg", "Copied.", "ok"); } catch (_) { prompt("Copy:", text); }
   }});
+  b.setAttribute("aria-label", "Copy " + what);
+  return b;
 }
 
 function render() {
@@ -173,22 +184,31 @@ function render() {
     return (x > y) - (x < y);
   });
   if (desc) v.reverse();
-  for (const th of document.querySelectorAll("th.sort")) th.querySelector(".arrow").textContent = th.dataset.k === sortKey ? (desc ? "▼" : "▲") : "";
+  for (const th of document.querySelectorAll("th.sort")) {
+    const on = th.dataset.k === sortKey;
+    th.querySelector(".arrow").textContent = on ? (desc ? "▼" : "▲") : "";
+    if (on) th.setAttribute("aria-sort", desc ? "descending" : "ascending"); else th.removeAttribute("aria-sort");
+  }
   const soon = Date.now() / 1000 + 86400;
   $("rows").replaceChildren(...v.map((it) => {
     const cb = el("input", { type: "checkbox", checked: selected.has(key(it)), onchange: (e) => { e.target.checked ? selected.add(key(it)) : selected.delete(key(it)); updateSel(); } });
     cb.setAttribute("aria-label", "Select " + label(it));
     const name = el("td", { className: "name" }, label(it));
-    if (it.kind === "share") name.append(" ", el("button", { className: "link", type: "button", textContent: "edit", title: "Change the description", onclick: () => describe(it) }));
+    if (it.kind === "share") {
+      const ed = el("button", { className: "link", type: "button", textContent: "edit", title: "Change the description", onclick: () => describe(it) });
+      ed.setAttribute("aria-label", "Edit description of " + label(it));
+      name.append(" ", ed);
+    }
     if (it.description) name.append(el("span", { className: "fname" }, it.name));
     if (it.kind === "link") name.append(el("span", { className: "badge", textContent: "upload link" }));
     else if (it.link) name.append(el("span", { className: "badge", textContent: "receiving until " + new Date(it.link.closes_at * 1000).toLocaleTimeString() }));
     const exp = el("td", { className: "nowrap" + (it.expires_at < soon ? " soon" : ""), title: when(it.expires_at) }, rel(it.expires_at));
     const link = el("td", { className: "nowrap" },
       el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", textContent: it.kind === "link" ? "upload page" : "open" }),
-      " · ", copyBtn(it.url));
-    if (it.link && it.kind === "share") link.append(" · ", el("span", { className: "small" }, "upload link "), copyBtn(it.link.upload_url));
+      " · ", copyBtn(it.url, (it.kind === "link" ? "upload link of " : "link to ") + label(it)));
+    if (it.link && it.kind === "share") link.append(" · ", el("span", { className: "small" }, "upload link "), copyBtn(it.link.upload_url, "upload link of " + label(it)));
     const del = el("button", { className: "link", type: "button", textContent: it.kind === "link" ? "close" : "delete", onclick: () => remove([it]) });
+    del.setAttribute("aria-label", (it.kind === "link" ? "Close " : "Delete ") + label(it));
     const tds = [el("td", {}, cb), name, el("td", { className: "n" }, String(it.files)), el("td", { className: "n" }, it.kind === "link" ? "–" : human(it.size)),
       el("td", { className: "nowrap", title: when(it.created) }, new Date(it.created * 1000).toLocaleDateString()), exp];
     if (all) tds.push(el("td", {}, it.owner || ""));
@@ -196,7 +216,11 @@ function render() {
     return el("tr", {}, ...tds);
   }));
   $("empty").hidden = v.length > 0;
-  $("selAll").checked = v.length > 0 && v.every((it) => selected.has(key(it)));
+  $("empty").textContent = items.length ? "Nothing matches the filter." : "Nothing shared right now.";
+  $("count").textContent = f ? v.length + " of " + items.length : "";
+  const nsel = v.filter((it) => selected.has(key(it))).length;
+  $("selAll").checked = v.length > 0 && nsel === v.length;
+  $("selAll").indeterminate = nsel > 0 && nsel < v.length;
   updateSel();
 }
 
@@ -230,7 +254,7 @@ async function remove(list) {
   load();
 }
 
-for (const th of document.querySelectorAll("th.sort")) th.addEventListener("click", () => {
+for (const th of document.querySelectorAll("th.sort")) th.querySelector("button").addEventListener("click", () => {
   if (sortKey === th.dataset.k) desc = !desc; else { sortKey = th.dataset.k; desc = !["name", "expires_at", "owner"].includes(sortKey); }
   render();
 });
@@ -261,7 +285,7 @@ async function loadTokens() {
       el("td", { className: "nowrap" }, when(t.created)),
       el("td", { className: "nowrap" }, t.expires_at ? when(t.expires_at) : "never"),
       el("td", { className: "nowrap" }, t.last_used ? rel(t.last_used) : "never"),
-      el("td", {}, el("button", { className: "link", type: "button", textContent: "revoke", onclick: async () => {
+      el("td", {}, el("button", { className: "link", type: "button", textContent: "revoke", ariaLabel: "Revoke " + t.name, onclick: async () => {
         if (!confirm("Revoke token \"" + t.name + "\"? Anything using it stops working.")) return;
         try { await api("DELETE", "/api/me/tokens/" + encodeURIComponent(t.id)); msg("tokMsg", "Revoked.", "ok"); } catch (e) { msg("tokMsg", "Revoke failed: " + e.message, "err"); }
         loadTokens();
@@ -275,10 +299,16 @@ $("tokGo").addEventListener("click", async () => {
   try {
     const r = await api("POST", "/api/me/tokens", { name, expires: $("tokExp").value });
     $("tokVal").value = r.token; $("newToken").style.display = "block"; $("tokName").value = "";
+    $("tokVal").focus(); $("tokVal").select();
     msg("tokMsg", "Token created.", "ok"); loadTokens();
   } catch (e) { msg("tokMsg", "Failed: " + e.message, "err"); }
 });
-$("tokCopy").addEventListener("click", async () => { try { await navigator.clipboard.writeText($("tokVal").value); msg("tokMsg", "Copied.", "ok"); } catch (_) { $("tokVal").select(); } });
+$("tokName").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tokGo").click(); });
+$("tokVal").addEventListener("focus", (e) => e.target.select());
+$("tokCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("tokVal").value); $("tokCopy").textContent = "Copied"; setTimeout(() => { $("tokCopy").textContent = "Copy"; }, 2000); msg("tokMsg", "Copied.", "ok"); }
+  catch (_) { $("tokVal").focus(); $("tokVal").select(); msg("tokMsg", "Copying failed: press Ctrl+C (⌘C) to copy the selected token.", "err"); }
+});
 
 load(); loadTokens();
 </script>

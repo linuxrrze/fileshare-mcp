@@ -12,8 +12,9 @@ images; a single top-level folder in the zip is stripped.
 
 ## Web page
 
-Open `PUBLIC_URL`, drop files or a folder, choose how long the link lasts,
-then copy the link. The page can also delete the share again. To collect
+Open `PUBLIC_URL`, drop files or a folder (or paste copied files and
+screenshots with Ctrl+V), choose how long the link lasts, then copy the link.
+Files can be removed from the list one by one before uploading. The page can also delete the share again. To collect
 files from someone else, use **Request files** (see [Upload links](#upload-links-receiving-files)).
 
 ![Upload page](screenshots/upload.png)
