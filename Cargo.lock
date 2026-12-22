@@ -584,7 +584,7 @@ name = "fileshare"
 version = "0.5.4"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "data-encoding",
  "futures-util",
  "hmac 0.13.0",
