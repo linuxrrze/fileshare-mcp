@@ -21,7 +21,7 @@ agents. Image: `ghcr.io/linuxrrze/fileshare-mcp`.
 - **MCP** for Claude Code and other agents: create, read, list and delete
   shares, and hand out upload links for files on disk.
 - **English and German.** The pages follow the browser's language, and a
-  switcher at the bottom of each page changes it.
+  switcher at the top right of each page changes it.
 
 Why not an existing tool: MicroBin's IDs come from a counter (guessable),
 PsiTransfer always sends files as downloads, Firefox-Send forks are
@@ -29,28 +29,31 @@ download-only, and Gokapi, PicoShare and Zipline need a login to upload.
 
 ## Screenshots
 
-Upload page and **Request files**:
+Upload page, the link after an upload, and **Request files**:
 
 <p align="center">
-  <img src="docs/screenshots/upload.png" width="480" alt="Upload page after an upload: description field, expiry, share link with copy and delete buttons, and the Request files card below">
-  <img src="docs/screenshots/request-files.png" width="380" alt="Request files card: an upload link to send to someone and the private link to the files they upload">
+  <img src="docs/screenshots/upload.png" width="480" alt="Upload page: the Share Files tab with two chosen files, expiry choices and a description">
+  <img src="docs/screenshots/share-link.png" width="380" alt="After an upload: the share link with copy, open, share more and delete buttons">
+  <img src="docs/screenshots/request-files.png" width="380" alt="Request files: an upload link to send to someone and the private link to the files they upload">
 </p>
 
-**My shares** (`/me`) with personal access tokens, for logged-in users:
+**My shares** (`/me`), for logged-in users; the second tab holds the
+personal access tokens:
 
 <p align="center">
-  <img src="docs/screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, links and delete buttons, and the personal access tokens section with a newly created token">
+  <img src="docs/screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, and copy, open and delete actions">
 </p>
 
 The same pages in German (**Deutsch**), picked from the browser's language
-or the switcher at the bottom of each page:
+or the switcher at the top right of each page:
 
 <p align="center">
-  <img src="docs/screenshots/upload-de.png" width="480" alt="Upload page in German: Dateien teilen, with the share link, Link kopieren and Jetzt löschen, and the Dateien anfordern card below">
-  <img src="docs/screenshots/request-files-de.png" width="380" alt="Dateien anfordern card in German: an upload link to send and the private link to the uploaded files">
+  <img src="docs/screenshots/upload-de.png" width="480" alt="Upload page in German: Dateien teilen, with two chosen files, Läuft ab nach and Beschreibung">
+  <img src="docs/screenshots/share-link-de.png" width="380" alt="After an upload in German: the share link with Link kopieren, Öffnen and Jetzt löschen">
+  <img src="docs/screenshots/request-files-de.png" width="380" alt="Dateien anfordern in German: an upload link to send and the private link to the uploaded files">
 </p>
 <p align="center">
-  <img src="docs/screenshots/my-shares-de.png" width="760" alt="The /me page in German: Meine Freigaben with shares, upload links and personal access tokens, dates as 23.12.2026 and sizes as 46,9 KiB">
+  <img src="docs/screenshots/my-shares-de.png" width="760" alt="The /me page in German: Meine Freigaben with shares and upload links, dates as 23.12.2026 and sizes as 46,9 KiB">
 </p>
 
 ## Quick start

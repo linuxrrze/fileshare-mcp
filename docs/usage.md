@@ -14,12 +14,14 @@ images; a single top-level folder in the zip is stripped.
 
 Open `PUBLIC_URL`, drop files or a folder (or paste copied files and
 screenshots with Ctrl+V), choose how long the link lasts, then copy the link.
-Files can be removed from the list one by one before uploading. The page can also delete the share again. To collect
-files from someone else, use **Request files** (see [Upload links](#upload-links-receiving-files)).
+Files can be removed from the list one by one before uploading. After the
+upload the link takes the place of the form; from there the share can also be
+deleted again. To collect files from someone else, use the **Request Files**
+tab (`PUBLIC_URL/#request`, see [Upload links](#upload-links-receiving-files)).
 
 The pages are in English and German. They follow the browser's preferred
 language (`Accept-Language`); the **English | Deutsch** switcher at the
-bottom of each page overrides it and remembers the choice in the
+top right of each page overrides it and remembers the choice in the
 `fileshare_lang` cookie. The upload page, the recipient's upload page,
 **My shares**, the login error page and the file listing of a share without
 `index.html` are translated. The API's own error texts stay in English for
@@ -28,7 +30,7 @@ statuses. Listings on a separate `CONTENT_URL` host don't see the cookie and
 go by `Accept-Language` alone.
 
 <p align="center">
-  <img src="screenshots/upload.png" width="380" alt="Upload page in English after an upload">
+  <img src="screenshots/upload.png" width="380" alt="Upload page in English with two chosen files">
   <img src="screenshots/upload-de.png" width="380" alt="The same upload page in German">
 </p>
 

@@ -9,74 +9,41 @@
 <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
 <title data-i18n="title">Upload Files</title>
 <style>
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--field:#8e8e93}
-@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--field:#7c7c80}}
-*{box-sizing:border-box}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
-body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);-webkit-tap-highlight-color:transparent}
-a,button,input,select,label,[role=button]{touch-action:manipulation}
-.skip{position:absolute;left:8px;top:-48px;padding:8px 12px;border-radius:8px;background:var(--card);color:var(--accent);z-index:1}
-.skip:focus{top:8px}
-main:focus{outline:none}
-main{max-width:640px;margin:0 auto;padding:32px 16px}
-h1{font-size:22px;margin:0 0 4px;text-wrap:balance}
-.sub{color:var(--muted);margin:0 0 24px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
-#zone{border:2px dashed var(--field);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
-#zone.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent)}
-#zone strong{display:block;font-size:16px}
-#zone span{color:var(--muted);font-size:13px}
-ul{list-style:none;padding:0;margin:12px 0 0;max-height:240px;overflow:auto}
-li{display:flex;align-items:center;gap:12px;padding:4px 0;border-bottom:1px solid var(--line);font-size:14px;word-break:break-all}
-li .name{flex:1}
-li .size{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
-button.x{background:transparent;color:var(--muted);padding:0 6px;min-width:24px;min-height:24px;line-height:1}
-button.x:hover{color:var(--err)}
-.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
-button{font:inherit;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer}
-button:hover:not(:disabled),button:active:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--fg))}
-button:disabled{opacity:.5;cursor:default}
-button.plain{background:transparent;color:var(--accent);padding:8px 4px}
-button.plain:hover:not(:disabled),button.plain:active:not(:disabled){background:transparent;text-decoration:underline}
-button.x:hover,button.x:active{background:transparent}
-progress{flex:1;min-width:120px}
-#msg{margin-top:12px;min-height:1.5em}
-#msg.ok{color:var(--ok)}#msg.err{color:var(--err)}
-h2{font-size:15px;margin:20px 0 0;text-wrap:balance}
-footer{margin-top:16px}
-nav.lang{display:flex;gap:4px;font-size:13px}
-nav.lang button{background:transparent;color:var(--accent);padding:2px 6px;border-radius:6px;min-height:24px}
-nav.lang button:hover,nav.lang button:active{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-nav.lang button[aria-pressed=true]{color:var(--fg);font-weight:600;cursor:default}
+/*STYLE*/
 </style>
 </head>
 <body>
 <a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+<header class="topbar"></header>
 <main id="main" tabindex="-1">
 <h1 data-i18n="title">Upload Files</h1>
 <p class="sub" id="info"></p>
 <div class="card" id="card">
-  <div id="zone" tabindex="0" role="button" aria-labelledby="zoneTitle" aria-describedby="zoneHint">
-    <strong id="zoneTitle" data-i18n="zoneTitle">Drop files or a folder here</strong>
-    <span id="zoneHint" data-i18n="zoneHint">or click to choose files, or paste</span>
-  </div>
-  <input type="file" id="pick" multiple hidden>
-  <input type="file" id="pickDir" webkitdirectory hidden>
-  <ul id="list" aria-label="Files to upload" data-i18n-attr="aria-label:listLabel"></ul>
-  <div class="row">
-    <button id="send" type="button" data-i18n="upload">Upload</button>
-    <button id="dir" class="plain" type="button" data-i18n="chooseFolder">Choose Folder…</button>
-    <button id="clear" class="plain" type="button" hidden data-i18n="clear">Clear</button>
+  <div id="form">
+    <div id="zone" class="zone">
+      <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+      <strong id="zoneTitle" data-i18n="zoneTitle">Drop files or a folder here</strong>
+      <div class="actions">
+        <button class="ghost" id="choose" type="button" aria-describedby="limits" data-i18n="chooseFiles">Choose Files…</button>
+        <button class="ghost" id="dir" type="button" data-i18n="chooseFolder">Choose Folder…</button>
+      </div>
+      <p class="hint" id="limits"></p>
+    </div>
+    <input type="file" id="pick" multiple hidden>
+    <input type="file" id="pickDir" webkitdirectory hidden>
+    <div id="listBox" hidden>
+      <div class="listhead"><span id="total"></span><button id="clear" class="link" type="button" data-i18n="clear">Clear List</button></div>
+      <ul id="list" class="filelist" aria-label="Files to upload" data-i18n-attr="aria-label:listLabel"></ul>
+    </div>
     <progress id="prog" max="1" value="0" hidden aria-label="Upload progress" data-i18n-attr="aria-label:progress"></progress>
   </div>
-  <div id="msg" role="status"></div>
-  <div id="doneBox" hidden>
-    <h2 data-i18n="uploaded">Uploaded</h2>
-    <ul id="done"></ul>
-  </div>
+  <div id="msg" class="msg" role="status"></div>
+  <div class="actions" id="sendRow"><button id="send" type="button" data-i18n="upload">Upload</button></div>
 </div>
-<footer id="foot"></footer>
+<div class="card" id="doneBox" hidden>
+  <h2 data-i18n="uploaded">Uploaded</h2>
+  <ul id="done" class="filelist"></ul>
+</div>
 </main>
 <script>
 "use strict";
@@ -86,13 +53,12 @@ const STRINGS = {
     title: "Upload Files",
     skip: "Skip to content",
     zoneTitle: "Drop files or a folder here",
-    zoneHint: "or click to choose files, or paste",
-    zoneTitleTouch: "Tap to choose files",
-    zoneHintTouch: "or a folder below",
+    zoneTitleTouch: "Choose files to upload",
+    chooseFiles: "Choose Files…",
     listLabel: "Files to upload",
     upload: "Upload",
     chooseFolder: "Choose Folder…",
-    clear: "Clear",
+    clear: "Clear List",
     progress: "Upload progress",
     uploaded: "Uploaded",
     remove: "Remove",
@@ -101,7 +67,6 @@ const STRINGS = {
     limits: "Up to {files}, {size} in total.",
     usedInfo: "You can add more files until {when}. Files already uploaded can’t be replaced.",
     newInfo: "This link works until {when}. After the first upload you have {mins} minutes to add more files; then it closes.",
-    picked: "{files}, {size}",
     noFiles: "Choose files to upload first.",
     duplicate: "{name} was already uploaded. Remove it from the list.",
     tooMany: "Too many files (limit {n} in total). Remove some from the list.",
@@ -119,13 +84,12 @@ const STRINGS = {
     title: "Dateien hochladen",
     skip: "Zum Inhalt springen",
     zoneTitle: "Dateien oder einen Ordner hier ablegen",
-    zoneHint: "oder klicken, um Dateien auszuwählen, oder einfügen",
-    zoneTitleTouch: "Tippen, um Dateien auszuwählen",
-    zoneHintTouch: "oder unten einen Ordner",
+    zoneTitleTouch: "Dateien zum Hochladen auswählen",
+    chooseFiles: "Dateien auswählen…",
     listLabel: "Hochzuladende Dateien",
     upload: "Hochladen",
     chooseFolder: "Ordner auswählen…",
-    clear: "Leeren",
+    clear: "Liste leeren",
     progress: "Fortschritt",
     uploaded: "Hochgeladen",
     remove: "Entfernen",
@@ -134,7 +98,6 @@ const STRINGS = {
     limits: "Bis zu {files}, insgesamt {size}.",
     usedInfo: "Sie können bis {when} weitere Dateien hinzufügen. Bereits hochgeladene Dateien lassen sich nicht ersetzen.",
     newInfo: "Dieser Link gilt bis {when}. Nach dem ersten Upload haben Sie {mins} Minuten, um weitere Dateien hinzuzufügen; danach wird er geschlossen.",
-    picked: "{files}, {size}",
     noFiles: "Wählen Sie zuerst Dateien aus.",
     duplicate: "{name} wurde bereits hochgeladen. Entfernen Sie die Datei aus der Liste.",
     tooMany: "Zu viele Dateien (höchstens {n} insgesamt). Entfernen Sie einige aus der Liste.",
@@ -161,13 +124,13 @@ let used = CONF.used;
 const usedBytes = () => uploaded.reduce((a, f) => a + f.size, 0);
 
 function info() {
-  const limits = t("limits", { files: files(CONF.maxFiles), size: human(CONF.maxSize) }) + " ";
-  $("info").textContent = limits + (used
+  $("limits").textContent = t("limits", { files: files(CONF.maxFiles), size: human(CONF.maxSize) });
+  $("info").textContent = used
     ? t("usedInfo", { when: when(closesAt) })
-    : t("newInfo", { when: when(closesAt), mins: fmtInt.format(mins) }));
+    : t("newInfo", { when: when(closesAt), mins: fmtInt.format(mins) });
 }
 
-function msg(text, cls) { $("msg").textContent = text; $("msg").className = cls || ""; }
+function msg(text, cls) { $("msg").textContent = text; $("msg").className = "msg " + (cls || ""); }
 
 function row(path, size, onRemove) {
   const li = document.createElement("li");
@@ -194,12 +157,13 @@ function renderDone() {
 function render() {
   $("list").replaceChildren(...picked.map((p, i) => row(p.path, p.file.size, () => {
     picked.splice(i, 1); render();
-    ($("list").querySelectorAll("button.x")[Math.min(i, picked.length - 1)] || zone).focus();
+    ($("list").querySelectorAll("button.x")[Math.min(i, picked.length - 1)] || $("choose")).focus();
   })));
   const total = picked.reduce((a, p) => a + p.file.size, 0);
-  $("clear").hidden = !picked.length;
+  $("listBox").hidden = !picked.length;
+  $("total").textContent = `${files(picked.length)}, ${human(total)}`;
   const bad = picked.length ? problem() : "";
-  msg(bad || (picked.length ? t("picked", { files: files(picked.length), size: human(total) }) : ""), bad ? "err" : "");
+  msg(bad, bad ? "err" : "");
 }
 
 function add(list, relative) {
@@ -225,8 +189,9 @@ async function walk(entry, prefix, out) {
 }
 
 const zone = $("zone");
-zone.addEventListener("click", () => $("pick").click());
-zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("pick").click(); } });
+// The whole zone is a click target; the buttons inside are the keyboard's.
+zone.addEventListener("click", (e) => { if (!e.target.closest("button")) $("pick").click(); });
+$("choose").addEventListener("click", () => $("pick").click());
 $("dir").addEventListener("click", () => $("pickDir").click());
 $("pick").addEventListener("change", (e) => { add(e.target.files, false); e.target.value = ""; });
 $("pickDir").addEventListener("change", (e) => { add(e.target.files, true); e.target.value = ""; });
@@ -242,22 +207,22 @@ zone.addEventListener("drop", async (e) => {
   for (const o of out) { picked = picked.filter((p) => p.path !== o.path); picked.push(o); }
   render();
 });
-$("clear").addEventListener("click", () => { picked = []; render(); zone.focus(); });
-if (matchMedia("(hover: none)").matches) { $("zoneTitle").textContent = t("zoneTitleTouch"); $("zoneHint").textContent = t("zoneHintTouch"); }
+$("clear").addEventListener("click", () => { picked = []; render(); $("choose").focus(); });
+if (matchMedia("(hover: none)").matches) $("zoneTitle").textContent = t("zoneTitleTouch");
 // A file dropped beside the zone would make the browser open it and lose
 // the page; paste (Ctrl+V) adds copied files or screenshots.
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 document.addEventListener("paste", (e) => {
   const f = e.clipboardData && e.clipboardData.files;
-  if (!zone.hidden && f && f.length) { e.preventDefault(); add(f, false); }
+  if (!busy && !$("form").hidden && f && f.length) { e.preventDefault(); add(f, false); }
 });
 let busy = false;
 // Warn while uploading, and when picked files would be lost unsent.
 window.addEventListener("beforeunload", (e) => { if (busy || picked.length) { e.preventDefault(); e.returnValue = ""; } });
 
 function closed() {
-  zone.hidden = true; $("send").hidden = true; $("dir").hidden = true; $("clear").hidden = true;
+  $("form").hidden = true; $("sendRow").hidden = true; $("info").hidden = true;
   picked = []; $("list").replaceChildren();
 }
 
@@ -275,7 +240,7 @@ function problem() {
 
 $("send").addEventListener("click", () => {
   const bad = problem();
-  if (bad) { msg(bad, "err"); zone.focus(); return; }
+  if (bad) { msg(bad, "err"); $("choose").focus(); return; }
   const fd = new FormData();
   for (const p of picked) fd.append("file", p.file, p.path);
   const xhr = new XMLHttpRequest();
@@ -302,7 +267,7 @@ $("send").addEventListener("click", () => {
       uploaded = uploaded.concat(r.files || []);
       used = true;
       if (r.closes_at_unix) closesAt = r.closes_at_unix;
-      picked = []; $("send").disabled = false;
+      picked = []; $("send").disabled = false; $("clear").hidden = false;
       renderDone(); render(); info();
       msg(t("done", { files: files((r.files || []).length), size: human(r.total || 0), when: when(closesAt) }), "ok");
     } else {
@@ -320,10 +285,10 @@ $("send").addEventListener("click", () => {
   xhr.send(fd);
 });
 
-langSwitcher($("foot"));
+topbar({});
 info(); renderDone(); render();
 // Close the form when the grace period runs out while the page is open.
-setInterval(() => { if (Date.now() / 1000 >= closesAt && !zone.hidden) { closed(); msg(t("closed"), "err"); } }, 15000);
+setInterval(() => { if (Date.now() / 1000 >= closesAt && !busy && !$("form").hidden) { closed(); msg(t("closed"), "err"); } }, 15000);
 </script>
 </body>
 </html>

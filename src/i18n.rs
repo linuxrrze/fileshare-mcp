@@ -9,8 +9,11 @@ use axum::http::{HeaderMap, header};
 /// Cookie the language switcher sets. Not a secret, so no `__Host-` prefix.
 pub const COOKIE: &str = "fileshare_lang";
 
-/// The shared translation helper the pages include at `/*I18N*/`.
-const HELPER: &str = include_str!("assets/i18n.js");
+/// The shared scripts (translation, top bar, tabs) the pages include at `/*I18N*/`.
+const HELPER: &str = concat!(include_str!("assets/i18n.js"), include_str!("assets/ui.js"));
+
+/// The shared stylesheet the pages include at `/*STYLE*/`.
+const STYLE: &str = include_str!("assets/style.css");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -81,16 +84,19 @@ impl Lang {
     }
 }
 
-/// Fill in one of the pages: its language, its configuration (already JSON
-/// with `<` escaped) and the translation helper.
+/// Fill in one of the pages: its language, the shared stylesheet, its
+/// configuration (already JSON with `<` escaped) and the shared scripts.
 pub fn page(html: &str, lang: Lang, conf: &str) -> String {
     html.replacen(
         "<html lang=\"en\">",
         &format!("<html lang=\"{}\">", lang.code()),
         1,
     )
-    .replacen("/*CONFIG*/{}", conf, 1)
+    // Fixed text first: the configuration holds user input (file names)
+    // that could contain a marker.
+    .replacen("/*STYLE*/", STYLE, 1)
     .replacen("/*I18N*/", HELPER, 1)
+    .replacen("/*CONFIG*/{}", conf, 1)
 }
 
 #[cfg(test)]
@@ -154,12 +160,13 @@ mod tests {
     #[test]
     fn fills_page() {
         let out = page(
-            "<html lang=\"en\"><script>const CONF = /*CONFIG*/{};\n/*I18N*/</script>",
+            "<html lang=\"en\"><style>/*STYLE*/</style><script>const CONF = /*CONFIG*/{};\n/*I18N*/</script>",
             Lang::De,
             "{\"a\":1}",
         );
         assert!(out.starts_with("<html lang=\"de\">"));
         assert!(out.contains("const CONF = {\"a\":1};"));
-        assert!(out.contains("function t("));
+        assert!(out.contains("function t(") && out.contains("function topbar("));
+        assert!(out.contains(".topbar{") && !out.contains("/*STYLE*/"));
     }
 }

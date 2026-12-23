@@ -5,21 +5,21 @@ provider (Keycloak, Entra ID, Authentik, Dex, Google …). Then:
 
 - **Ownership:** shares and upload links created by a logged-in user belong
   to them. That includes the share an upload link's recipient fills.
-- **My shares** (`/me`, linked from the main page): a sortable, filterable
+- **My shares** (`/me`, linked in the bar at the top): a sortable, filterable
   list of your shares and open upload links. It shows the description (or,
   without one, the file name), file count, size, creation date, end of life
   (expiry), the link with copy and open buttons, and whether an upload link
-  is still receiving. "edit" changes a share's description. Delete single
+  is still receiving. "Edit" changes a share's description. Delete single
   items, a selection, or everything of yours. Admins can switch to all
   users' shares, including anonymous ones, and clean those up too.
 - **Personal access tokens** for scripts and agents, created and revoked on
-  `/me`. Send one as `Authorization: Bearer fsp_…` on the upload API, upload
+  the **Access Tokens** tab of `/me`. Send one as `Authorization: Bearer fsp_…` on the upload API, upload
   links, `/api/me/*` and `/mcp`. What it creates belongs to you. A token is
   shown once, stored only as a hash, has a lifetime (at most
   `PAT_MAX_EXPIRY`), and can't create or revoke tokens itself.
 
 <p align="center">
-  <img src="screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, links and delete buttons, and the personal access tokens section with a newly created token">
+  <img src="screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, and copy, open and delete actions">
 </p>
 
 ## Personal access tokens in use

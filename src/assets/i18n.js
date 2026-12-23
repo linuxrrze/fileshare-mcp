@@ -13,6 +13,12 @@ document.documentElement.lang = LANG;
 const COMMON = {
   en: {
     language: "Language",
+    navigation: "Main",
+    navUpload: "Upload",
+    myShares: "My Shares",
+    admin: "admin",
+    logIn: "Log In",
+    logOut: "Log Out",
     http401: "Not authorized. Log in, or check the upload token.",
     http403: "Not allowed.",
     http404: "Not found, or it has expired.",
@@ -24,6 +30,12 @@ const COMMON = {
   },
   de: {
     language: "Sprache",
+    navigation: "Hauptnavigation",
+    navUpload: "Hochladen",
+    myShares: "Meine Freigaben",
+    admin: "Admin",
+    logIn: "Anmelden",
+    logOut: "Abmelden",
     http401: "Nicht berechtigt. Melden Sie sich an oder prüfen Sie das Upload-Token.",
     http403: "Nicht erlaubt.",
     http404: "Nicht gefunden oder abgelaufen.",
@@ -88,8 +100,9 @@ function errText(status, serverText) {
 // Language switcher: buttons named in their own language. The choice goes
 // into a cookie, so the server renders pages (and listings) in it too.
 function langSwitcher(container) {
-  const nav = document.createElement("nav");
+  const nav = document.createElement("div");
   nav.className = "lang";
+  nav.setAttribute("role", "group");
   nav.setAttribute("aria-label", t("language"));
   for (const [code, name] of Object.entries(LANGS)) {
     const b = Object.assign(document.createElement("button"), { type: "button", textContent: name, lang: code });
