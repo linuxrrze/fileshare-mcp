@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
-<title>Upload Files</title>
+<title data-i18n="title">Upload Files</title>
 <style>
 :root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--field:#8e8e93}
 @media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--field:#7c7c80}}
@@ -44,48 +44,114 @@ progress{flex:1;min-width:120px}
 #msg{margin-top:12px;min-height:1.5em}
 #msg.ok{color:var(--ok)}#msg.err{color:var(--err)}
 h2{font-size:15px;margin:20px 0 0;text-wrap:balance}
+footer{margin-top:16px}
+nav.lang{display:flex;gap:4px;font-size:13px}
+nav.lang button{background:transparent;color:var(--accent);padding:2px 6px;border-radius:6px;min-height:24px}
+nav.lang button:hover,nav.lang button:active{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+nav.lang button[aria-pressed=true]{color:var(--fg);font-weight:600;cursor:default}
 </style>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
 <main id="main" tabindex="-1">
-<h1>Upload Files</h1>
+<h1 data-i18n="title">Upload Files</h1>
 <p class="sub" id="info"></p>
 <div class="card" id="card">
   <div id="zone" tabindex="0" role="button" aria-labelledby="zoneTitle" aria-describedby="zoneHint">
-    <strong id="zoneTitle">Drop files or a folder here</strong>
-    <span id="zoneHint">or click to choose files, or paste</span>
+    <strong id="zoneTitle" data-i18n="zoneTitle">Drop files or a folder here</strong>
+    <span id="zoneHint" data-i18n="zoneHint">or click to choose files, or paste</span>
   </div>
   <input type="file" id="pick" multiple hidden>
   <input type="file" id="pickDir" webkitdirectory hidden>
-  <ul id="list" aria-label="Files to upload"></ul>
+  <ul id="list" aria-label="Files to upload" data-i18n-attr="aria-label:listLabel"></ul>
   <div class="row">
-    <button id="send" type="button">Upload</button>
-    <button id="dir" class="plain" type="button">Choose Folder&hellip;</button>
-    <button id="clear" class="plain" type="button" hidden>Clear</button>
-    <progress id="prog" max="1" value="0" hidden aria-label="Upload progress"></progress>
+    <button id="send" type="button" data-i18n="upload">Upload</button>
+    <button id="dir" class="plain" type="button" data-i18n="chooseFolder">Choose Folder…</button>
+    <button id="clear" class="plain" type="button" hidden data-i18n="clear">Clear</button>
+    <progress id="prog" max="1" value="0" hidden aria-label="Upload progress" data-i18n-attr="aria-label:progress"></progress>
   </div>
   <div id="msg" role="status"></div>
   <div id="doneBox" hidden>
-    <h2>Uploaded</h2>
+    <h2 data-i18n="uploaded">Uploaded</h2>
     <ul id="done"></ul>
   </div>
 </div>
+<footer id="foot"></footer>
 </main>
 <script>
 "use strict";
 const CONF = /*CONFIG*/{};
-const $ = (id) => document.getElementById(id);
-const num1 = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const num0 = new Intl.NumberFormat();
-const human = (n) => {
-  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (i ? num1.format(n) : num0.format(n)) + "\u00a0" + u[i];
+const STRINGS = {
+  en: {
+    title: "Upload Files",
+    skip: "Skip to content",
+    zoneTitle: "Drop files or a folder here",
+    zoneHint: "or click to choose files, or paste",
+    zoneTitleTouch: "Tap to choose files",
+    zoneHintTouch: "or a folder below",
+    listLabel: "Files to upload",
+    upload: "Upload",
+    chooseFolder: "Choose Folder…",
+    clear: "Clear",
+    progress: "Upload progress",
+    uploaded: "Uploaded",
+    remove: "Remove",
+    removeFile: "Remove {name}",
+    files: { one: "{n} file", other: "{n} files" },
+    limits: "Up to {files}, {size} in total.",
+    usedInfo: "You can add more files until {when}. Files already uploaded can’t be replaced.",
+    newInfo: "This link works until {when}. After the first upload you have {mins} minutes to add more files; then it closes.",
+    picked: "{files}, {size}",
+    noFiles: "Choose files to upload first.",
+    duplicate: "{name} was already uploaded. Remove it from the list.",
+    tooMany: "Too many files (limit {n} in total). Remove some from the list.",
+    tooLarge: "Too large: {size} in total (limit {limit}). Remove some files from the list.",
+    uploading: "Uploading…",
+    uploadingPct: "Uploading… {pct}\u00a0%",
+    done: "Uploaded {files}, {size}. You can add more until {when}.",
+    failed: "Upload failed: {why}",
+    failedGone: " Ask whoever sent you the link for a new one.",
+    failedFix: " Fix the problem and upload again.",
+    failedNet: "Upload failed: network error. Check your connection and upload again.",
+    closed: "This upload link has closed. Ask whoever sent it for a new one.",
+  },
+  de: {
+    title: "Dateien hochladen",
+    skip: "Zum Inhalt springen",
+    zoneTitle: "Dateien oder einen Ordner hier ablegen",
+    zoneHint: "oder klicken, um Dateien auszuwählen, oder einfügen",
+    zoneTitleTouch: "Tippen, um Dateien auszuwählen",
+    zoneHintTouch: "oder unten einen Ordner",
+    listLabel: "Hochzuladende Dateien",
+    upload: "Hochladen",
+    chooseFolder: "Ordner auswählen…",
+    clear: "Leeren",
+    progress: "Fortschritt",
+    uploaded: "Hochgeladen",
+    remove: "Entfernen",
+    removeFile: "{name} entfernen",
+    files: { one: "{n} Datei", other: "{n} Dateien" },
+    limits: "Bis zu {files}, insgesamt {size}.",
+    usedInfo: "Sie können bis {when} weitere Dateien hinzufügen. Bereits hochgeladene Dateien lassen sich nicht ersetzen.",
+    newInfo: "Dieser Link gilt bis {when}. Nach dem ersten Upload haben Sie {mins} Minuten, um weitere Dateien hinzuzufügen; danach wird er geschlossen.",
+    picked: "{files}, {size}",
+    noFiles: "Wählen Sie zuerst Dateien aus.",
+    duplicate: "{name} wurde bereits hochgeladen. Entfernen Sie die Datei aus der Liste.",
+    tooMany: "Zu viele Dateien (höchstens {n} insgesamt). Entfernen Sie einige aus der Liste.",
+    tooLarge: "Zu groß: insgesamt {size} (höchstens {limit}). Entfernen Sie einige Dateien aus der Liste.",
+    uploading: "Wird hochgeladen…",
+    uploadingPct: "Wird hochgeladen… {pct}\u00a0%",
+    done: "{files} hochgeladen, {size}. Sie können bis {when} weitere hinzufügen.",
+    failed: "Hochladen fehlgeschlagen: {why}",
+    failedGone: " Bitten Sie die Person, die Ihnen den Link geschickt hat, um einen neuen.",
+    failedFix: " Beheben Sie das Problem und laden Sie erneut hoch.",
+    failedNet: "Hochladen fehlgeschlagen: Netzwerkfehler. Prüfen Sie Ihre Verbindung und laden Sie erneut hoch.",
+    closed: "Dieser Upload-Link ist geschlossen. Bitten Sie die Person, die ihn geschickt hat, um einen neuen.",
+  },
 };
-const dt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const when = (t) => dt.format(new Date(t * 1000));
+/*I18N*/
+const $ = (id) => document.getElementById(id);
+const files = (n) => t("files", { n });
 const mins = Math.round((CONF.graceSeconds || 0) / 60);
 let picked = [];                       // [{file, path}]
 let uploaded = CONF.uploaded || [];    // [{path, size}] already in the share
@@ -95,11 +161,10 @@ let used = CONF.used;
 const usedBytes = () => uploaded.reduce((a, f) => a + f.size, 0);
 
 function info() {
-  const left = "Up to " + CONF.maxFiles + " file(s), " + human(CONF.maxSize) + " in total. ";
-  $("info").textContent = used
-    ? left + "You can add more files until " + when(closesAt) + ". Files already uploaded can\u2019t be replaced."
-    : left + "This link works until " + when(closesAt) + ". After the first upload you have " + mins +
-      " minutes to add more files; then it closes.";
+  const limits = t("limits", { files: files(CONF.maxFiles), size: human(CONF.maxSize) }) + " ";
+  $("info").textContent = limits + (used
+    ? t("usedInfo", { when: when(closesAt) })
+    : t("newInfo", { when: when(closesAt), mins: fmtInt.format(mins) }));
 }
 
 function msg(text, cls) { $("msg").textContent = text; $("msg").className = cls || ""; }
@@ -113,8 +178,8 @@ function row(path, size, onRemove) {
   li.append(n, s);
   if (onRemove) {
     const x = document.createElement("button");
-    x.type = "button"; x.className = "x"; x.textContent = "\u00d7"; x.title = "Remove";
-    x.setAttribute("aria-label", "Remove " + path);
+    x.type = "button"; x.className = "x"; x.textContent = "\u00d7"; x.title = t("remove");
+    x.setAttribute("aria-label", t("removeFile", { name: path }));
     x.addEventListener("click", onRemove);
     li.append(x);
   }
@@ -134,7 +199,7 @@ function render() {
   const total = picked.reduce((a, p) => a + p.file.size, 0);
   $("clear").hidden = !picked.length;
   const bad = picked.length ? problem() : "";
-  msg(bad || (picked.length ? picked.length + " file(s), " + human(total) : ""), bad ? "err" : "");
+  msg(bad || (picked.length ? t("picked", { files: files(picked.length), size: human(total) }) : ""), bad ? "err" : "");
 }
 
 function add(list, relative) {
@@ -178,7 +243,7 @@ zone.addEventListener("drop", async (e) => {
   render();
 });
 $("clear").addEventListener("click", () => { picked = []; render(); zone.focus(); });
-if (matchMedia("(hover: none)").matches) { $("zoneTitle").textContent = "Tap to choose files"; $("zoneHint").textContent = "or a folder below"; }
+if (matchMedia("(hover: none)").matches) { $("zoneTitle").textContent = t("zoneTitleTouch"); $("zoneHint").textContent = t("zoneHintTouch"); }
 // A file dropped beside the zone would make the browser open it and lose
 // the page; paste (Ctrl+V) adds copied files or screenshots.
 window.addEventListener("dragover", (e) => e.preventDefault());
@@ -201,10 +266,10 @@ function problem() {
   const total = picked.reduce((a, p) => a + p.file.size, 0);
   const names = new Set(uploaded.map((f) => f.path));
   const dup = picked.find((p) => names.has(p.path));
-  if (!picked.length) return "Choose files to upload first.";
-  if (dup) return dup.path + " was already uploaded. Remove it from the list.";
-  if (picked.length + uploaded.length > CONF.maxFiles) return "Too many files (limit " + CONF.maxFiles + " in total). Remove some from the list.";
-  if (total + usedBytes() > CONF.maxSize) return "Too large: " + human(total + usedBytes()) + " in total (limit " + human(CONF.maxSize) + "). Remove some files from the list.";
+  if (!picked.length) return t("noFiles");
+  if (dup) return t("duplicate", { name: dup.path });
+  if (picked.length + uploaded.length > CONF.maxFiles) return t("tooMany", { n: CONF.maxFiles });
+  if (total + usedBytes() > CONF.maxSize) return t("tooLarge", { size: human(total + usedBytes()), limit: human(CONF.maxSize) });
   return "";
 }
 
@@ -218,7 +283,7 @@ $("send").addEventListener("click", () => {
   const prog = $("prog");
   prog.hidden = false; prog.value = 0;
   $("send").disabled = true; $("clear").hidden = true;
-  msg("Uploading\u2026");
+  msg(t("uploading"));
   busy = true;
   let shown = -1;
   xhr.upload.onprogress = (e) => {
@@ -226,7 +291,7 @@ $("send").addEventListener("click", () => {
     prog.value = e.loaded / e.total;
     // announce in 10 % steps, not on every progress event
     const pct = Math.floor(100 * e.loaded / e.total);
-    if (pct >= shown + 10 || pct === 100) { shown = pct; msg("Uploading\u2026 " + pct + "\u00a0%"); }
+    if (pct >= shown + 10 || pct === 100) { shown = pct; msg(t("uploadingPct", { pct: fmtInt.format(pct) })); }
   };
   xhr.onloadend = () => { busy = false; };
   xhr.onload = () => {
@@ -239,25 +304,26 @@ $("send").addEventListener("click", () => {
       if (r.closes_at_unix) closesAt = r.closes_at_unix;
       picked = []; $("send").disabled = false;
       renderDone(); render(); info();
-      msg("Uploaded " + (r.files || []).length + " file(s), " + human(r.total || 0) + ". You can add more until " + when(closesAt) + ".", "ok");
+      msg(t("done", { files: files((r.files || []).length), size: human(r.total || 0), when: when(closesAt) }), "ok");
     } else {
       if (xhr.status === 404) closed();
       else { $("send").disabled = false; $("clear").hidden = false; }
-      const why = (xhr.responseText || xhr.statusText).trim().replace(/\.?$/, ".");
-      msg("Upload failed: " + why + (xhr.status === 404 ? " Ask whoever sent you the link for a new one." : " Fix the problem and upload again."), "err");
+      const why = errText(xhr.status, xhr.responseText || xhr.statusText).replace(/\.?$/, ".");
+      msg(t("failed", { why }) + t(xhr.status === 404 ? "failedGone" : "failedFix"), "err");
     }
   };
   xhr.onerror = () => {
     prog.hidden = true;
-    msg("Upload failed: network error. Check your connection and upload again.", "err");
+    msg(t("failedNet"), "err");
     $("send").disabled = false; $("clear").hidden = false;
   };
   xhr.send(fd);
 });
 
+langSwitcher($("foot"));
 info(); renderDone(); render();
 // Close the form when the grace period runs out while the page is open.
-setInterval(() => { if (Date.now() / 1000 >= closesAt && !zone.hidden) { closed(); msg("This upload link has closed. Ask whoever sent it for a new one.", "err"); } }, 15000);
+setInterval(() => { if (Date.now() / 1000 >= closesAt && !zone.hidden) { closed(); msg(t("closed"), "err"); } }, 15000);
 </script>
 </body>
 </html>

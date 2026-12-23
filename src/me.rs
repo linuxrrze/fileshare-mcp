@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use axum::{
     Json, Router,
     extract::{Extension, Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
@@ -604,14 +604,20 @@ async fn revoke_token(
 }
 
 /// `GET /me`: the page, or off to the login.
-async fn page(State(st): State<Shared>, Extension(access): Extension<Access>) -> Response {
+async fn page(
+    State(st): State<Shared>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+) -> Response {
     if st.oidc.is_none() {
         return (StatusCode::NOT_FOUND, "login is not configured\n").into_response();
     }
     let Some(u) = access.user.as_ref().filter(|u| u.via == Via::Session) else {
         return Redirect::to("/auth/login?next=/me").into_response();
     };
+    let lang = crate::i18n::Lang::from_headers(&headers);
     let conf = serde_json::json!({
+        "lang": lang.code(),
         "name": u.name,
         "upload": u.roles.upload,
         "admin": u.roles.admin,
@@ -620,8 +626,12 @@ async fn page(State(st): State<Shared>, Extension(access): Extension<Access>) ->
     });
     // The name comes from the identity provider: keep it inert in <script>.
     let conf = conf.to_string().replace('<', "\\u003c");
-    let mut r = Html(ME_HTML.replace("/*CONFIG*/{}", &conf)).into_response();
+    let mut r = Html(crate::i18n::page(ME_HTML, lang, &conf)).into_response();
     let h = r.headers_mut();
+    h.insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Language, Cookie"),
+    );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::REFERRER_POLICY,

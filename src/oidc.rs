@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::{
     Shared,
+    i18n::Lang,
     store::now_secs,
     users::{Policy, User, user_id},
 };
@@ -189,17 +190,20 @@ fn display_name(claims: &Value, sub: &str) -> String {
         .collect()
 }
 
+/// A failed login, shown as a small page in English or German.
 #[derive(Debug)]
 pub struct LoginError {
     status: StatusCode,
     msg: String,
+    msg_de: String,
 }
 
 impl LoginError {
-    fn bad(msg: impl Into<String>) -> Self {
+    fn bad(msg: impl Into<String>, msg_de: impl Into<String>) -> Self {
         LoginError {
             status: StatusCode::BAD_REQUEST,
             msg: msg.into(),
+            msg_de: msg_de.into(),
         }
     }
     fn upstream(what: &str, e: impl std::fmt::Display) -> Self {
@@ -207,17 +211,24 @@ impl LoginError {
         LoginError {
             status: StatusCode::BAD_GATEWAY,
             msg: format!("Login failed: {what} at the identity provider (see the server log)."),
+            msg_de: format!(
+                "Anmeldung fehlgeschlagen: {what} beim Identitätsanbieter (siehe Server-Log)."
+            ),
         }
     }
-}
 
-impl IntoResponse for LoginError {
-    fn into_response(self) -> Response {
+    fn render(self, lang: Lang) -> Response {
+        let (title, back) = match lang {
+            Lang::En => ("Login", "Back"),
+            Lang::De => ("Anmeldung", "Zurück"),
+        };
+        let msg = lang.pick(&self.msg, &self.msg_de);
         let body = format!(
-            "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
-             <title>Login</title><body style=\"font:15px system-ui;max-width:640px;margin:40px auto;padding:0 16px\">\
-             <p>{}</p><p><a href=\"/\">Back</a></p>",
-            crate::serve::esc(&self.msg)
+            "<!doctype html><html lang={code}><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+             <title>{title}</title><body style=\"font:15px system-ui;max-width:640px;margin:40px auto;padding:0 16px\">\
+             <p>{msg}</p><p><a href=\"/\">{back}</a></p>",
+            code = lang.code(),
+            msg = crate::serve::esc(msg),
         );
         (
             self.status,
@@ -227,10 +238,17 @@ impl IntoResponse for LoginError {
                     axum::http::header::CONTENT_SECURITY_POLICY,
                     "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
                 ),
+                (axum::http::header::VARY, "Accept-Language, Cookie"),
             ],
             Html(body),
         )
             .into_response()
+    }
+}
+
+impl IntoResponse for LoginError {
+    fn into_response(self) -> Response {
+        self.render(Lang::En)
     }
 }
 
@@ -335,8 +353,12 @@ impl Oidc {
         >,
         LoginError,
     > {
-        let redirect =
-            RedirectUrl::new(self.redirect.clone()).map_err(|e| LoginError::bad(e.to_string()))?;
+        let redirect = RedirectUrl::new(self.redirect.clone()).map_err(|e| {
+            LoginError::bad(
+                format!("Login failed: {e}"),
+                format!("Anmeldung fehlgeschlagen: {e}"),
+            )
+        })?;
         Ok(CoreClient::from_provider_metadata(
             m,
             ClientId::new(self.cfg.client_id.clone()),
@@ -383,6 +405,7 @@ impl Oidc {
             .ok_or_else(|| {
                 LoginError::bad(
                     "Login failed: the login was started in another browser or tab, or took too long. Please try again.",
+                    "Anmeldung fehlgeschlagen: Die Anmeldung wurde in einem anderen Browser oder Tab begonnen oder hat zu lange gedauert. Bitte versuchen Sie es erneut.",
                 )
             })?;
 
@@ -509,13 +532,17 @@ struct LoginQuery {
     next: Option<String>,
 }
 
-async fn login(State(st): State<Shared>, Query(q): Query<LoginQuery>) -> Response {
+async fn login(
+    State(st): State<Shared>,
+    Query(q): Query<LoginQuery>,
+    headers: HeaderMap,
+) -> Response {
     let Some(oidc) = &st.oidc else {
         return (StatusCode::NOT_FOUND, "login is not configured\n").into_response();
     };
     let (url, login) = match oidc.start(safe_next(q.next.as_deref())).await {
         Ok(x) => x,
-        Err(e) => return no_store(e.into_response()),
+        Err(e) => return no_store(e.render(Lang::from_headers(&headers))),
     };
     let c = cookies(&st.cfg.public_url);
     let mut r = Redirect::to(&url).into_response();
@@ -565,12 +592,16 @@ async fn callback(
                 .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .take(64)
                 .collect();
-            return Err(LoginError::bad(format!(
-                "The identity provider refused the login ({code})."
-            )));
+            return Err(LoginError::bad(
+                format!("The identity provider refused the login ({code})."),
+                format!("Der Identitätsanbieter hat die Anmeldung abgelehnt ({code})."),
+            ));
         }
         let (Some(code), Some(state)) = (q.code, q.state) else {
-            return Err(LoginError::bad("Login failed: incomplete response."));
+            return Err(LoginError::bad(
+                "Login failed: incomplete response.",
+                "Anmeldung fehlgeschlagen: unvollständige Antwort.",
+            ));
         };
         let (user, next) = oidc
             .finish(&state, cookie(&headers, c.login), &code)
@@ -589,6 +620,10 @@ async fn callback(
                 status: StatusCode::FORBIDDEN,
                 msg: format!(
                     "{} is not allowed to use this service (missing group membership).",
+                    user.name
+                ),
+                msg_de: format!(
+                    "{} darf diesen Dienst nicht nutzen (fehlende Gruppenmitgliedschaft).",
                     user.name
                 ),
             });
@@ -611,6 +646,7 @@ async fn callback(
             LoginError {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 msg: "Login failed: storage error.".into(),
+                msg_de: "Anmeldung fehlgeschlagen: Speicherfehler.".into(),
             }
         })?;
         Ok((session, next))
@@ -631,7 +667,7 @@ async fn callback(
             }
             r
         }
-        Err(e) => e.into_response(),
+        Err(e) => e.render(Lang::from_headers(&headers)),
     };
     // The login cookie has done its job either way.
     if let Ok(v) = HeaderValue::from_str(&set_cookie(&c, c.login, "", "/", Some(0))) {

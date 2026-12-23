@@ -287,11 +287,31 @@ fn private(mut r: Response) -> Response {
 }
 
 /// `GET /d/<token>`: the recipient's upload page.
-async fn page(State(state): State<Shared>, Path(token): Path<String>) -> Response {
+async fn page(
+    State(state): State<Shared>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let lang = crate::i18n::Lang::from_headers(&headers);
     let Some((m, files)) = state.store.drop_status(&token) else {
-        return private((StatusCode::NOT_FOUND, GONE).into_response());
+        // People open this page in a browser: answer in their language.
+        let gone = lang.pick(
+            GONE,
+            "Dieser Upload-Link ist unbekannt, abgelaufen oder geschlossen.\n",
+        );
+        let mut r = (StatusCode::NOT_FOUND, gone.to_string()).into_response();
+        r.headers_mut().insert(
+            header::CONTENT_LANGUAGE,
+            HeaderValue::from_static(lang.code()),
+        );
+        r.headers_mut().insert(
+            header::VARY,
+            HeaderValue::from_static("Accept-Language, Cookie"),
+        );
+        return private(r);
     };
     let conf = serde_json::json!({
+        "lang": lang.code(),
         "maxSize": m.max_size,
         "maxFiles": m.max_files,
         "closesAt": m.closes_at(),
@@ -302,7 +322,11 @@ async fn page(State(state): State<Shared>, Path(token): Path<String>) -> Respons
     // File names are the uploader's own input: escaping `<` keeps them
     // inert inside <script> (no `</script>`); the page inserts them as text.
     let conf = conf.to_string().replace('<', "\\u003c");
-    let mut r = Html(DROP_HTML.replace("/*CONFIG*/{}", &conf)).into_response();
+    let mut r = Html(crate::i18n::page(DROP_HTML, lang, &conf)).into_response();
+    r.headers_mut().insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Language, Cookie"),
+    );
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(

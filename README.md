@@ -20,6 +20,8 @@ agents. Image: `ghcr.io/linuxrrze/fileshare-mcp`.
   who may log in, upload or administer.
 - **MCP** for Claude Code and other agents: create, read, list and delete
   shares, and hand out upload links for files on disk.
+- **English and German.** The pages follow the browser's language, and a
+  switcher at the bottom of each page changes it.
 
 Why not an existing tool: MicroBin's IDs come from a counter (guessable),
 PsiTransfer always sends files as downloads, Firefox-Send forks are

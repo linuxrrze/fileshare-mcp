@@ -663,9 +663,15 @@ async fn delete_share(
     }
 }
 
-async fn index(State(state): State<Shared>, Extension(access): Extension<Access>) -> Response {
+async fn index(
+    State(state): State<Shared>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+) -> Response {
     let cfg = &state.cfg;
+    let lang = crate::i18n::Lang::from_headers(&headers);
     let conf = serde_json::json!({
+        "lang": lang.code(),
         "uploadAllowed": access.write,
         // Logged-in users upload with their session, not the shared token.
         "tokenRequired": cfg.upload_token.is_some() && access.user.is_none() && !cfg.require_login,
@@ -683,7 +689,11 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
         "version": env!("CARGO_PKG_VERSION"),
     });
     // The user name comes from the identity provider: keep it inert.
-    let page = Html(INDEX_HTML.replace("/*CONFIG*/{}", &conf.to_string().replace('<', "\\u003c")));
+    let page = Html(crate::i18n::page(
+        INDEX_HTML,
+        lang,
+        &conf.to_string().replace('<', "\\u003c"),
+    ));
     // The page shows who is logged in and offers their actions: never from
     // a cache, never in another site's frame (clickjacking).
     (
@@ -696,6 +706,7 @@ async fn index(State(state): State<Shared>, Extension(access): Extension<Access>
                  connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
             ),
             (header::REFERRER_POLICY, "same-origin"),
+            (header::VARY, "Accept-Language, Cookie"),
         ],
         page,
     )

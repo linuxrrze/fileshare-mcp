@@ -17,6 +17,7 @@ use tower_http::services::ServeFile;
 
 use crate::{
     Shared,
+    i18n::Lang,
     store::{Meta, sanitize_path},
 };
 
@@ -73,7 +74,7 @@ async fn serve(st: &Shared, token: &str, path: &str, req: Request) -> Response {
         if meta.find(&index).is_some() {
             index
         } else if path.is_empty() {
-            return listing(st, token, &meta);
+            return listing(st, &meta, crate::i18n::Lang::from_headers(req.headers()));
         } else {
             return not_found();
         }
@@ -166,7 +167,7 @@ pub fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn human(n: u64) -> String {
+fn human(n: u64, lang: Lang) -> String {
     const U: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut i = 0;
@@ -174,30 +175,57 @@ fn human(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 {
-        format!("{n} B")
+    // A non-breaking space keeps number and unit together.
+    let s = if i == 0 {
+        format!("{n}\u{a0}B")
     } else {
-        format!("{v:.1} {}", U[i])
+        format!("{v:.1}\u{a0}{}", U[i])
+    };
+    match lang {
+        Lang::De => s.replace('.', ","),
+        Lang::En => s,
     }
 }
 
 /// Listing of a share without index.html. The token is the secret, so
 /// listing a share's own files to whoever holds it is fine.
-fn listing(st: &Shared, _token: &str, meta: &Meta) -> Response {
+fn listing(st: &Shared, meta: &Meta, lang: Lang) -> Response {
     let expires =
         humantime::format_rfc3339_seconds(UNIX_EPOCH + Duration::from_secs(meta.expires_at));
+    let download = lang.pick("download", "herunterladen");
     let mut rows = String::new();
     for f in &meta.files {
         let href = encode_path(&f.path);
         rows.push_str(&format!(
-            "<tr><td><a href=\"{href}\">{name}</a></td><td class=n>{size}</td><td><a href=\"{href}?download=1\">download</a></td></tr>\n",
+            "<tr><td><a href=\"{href}\">{name}</a></td><td class=n>{size}</td><td><a href=\"{href}?download=1\" aria-label=\"{download_name}\">{download}</a></td></tr>\n",
             name = esc(&f.path),
-            size = human(f.size),
+            size = human(f.size, lang),
+            download_name = esc(&match lang {
+                Lang::En => format!("download {}", f.path),
+                Lang::De => format!("{} herunterladen", f.path),
+            }),
         ));
     }
+    let n = meta.files.len();
+    let (title, summary) = match lang {
+        Lang::En => (
+            "Shared files",
+            format!(
+                "{n} file{} &middot; expires {expires} UTC",
+                if n == 1 { "" } else { "s" }
+            ),
+        ),
+        Lang::De => (
+            "Geteilte Dateien",
+            format!(
+                "{n} Datei{} &middot; läuft ab {expires} UTC",
+                if n == 1 { "" } else { "en" }
+            ),
+        ),
+    };
     let body = format!(
-        r#"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<meta name=robots content="noindex,nofollow"><title>Shared files</title>
+        r#"<!doctype html><html lang={code}><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=robots content="noindex,nofollow"><title>{title}</title>
 <style>
 :root{{color-scheme:light dark;--fg:#1d1d1f;--bg:#fff;--muted:#6e6e73;--line:#d2d2d7;--link:#0b63c5}}
 @media (prefers-color-scheme:dark){{:root{{--fg:#f5f5f7;--bg:#161617;--muted:#a1a1a6;--line:#3a3a3c;--link:#5aa9ff}}}}
@@ -205,9 +233,9 @@ body{{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);ma
 h1{{font-size:20px;margin:0 0 4px}}p{{color:var(--muted);margin:0 0 20px}}
 table{{width:100%;border-collapse:collapse}}td{{padding:8px 6px;border-bottom:1px solid var(--line);word-break:break-all}}
 td.n{{white-space:nowrap;color:var(--muted);text-align:right}}a{{color:var(--link)}}
-</style></head><body><h1>Shared files</h1><p>{count} file(s) &middot; expires {expires} UTC</p>
+</style></head><body><h1>{title}</h1><p>{summary}</p>
 <table>{rows}</table></body></html>"#,
-        count = meta.files.len(),
+        code = lang.code(),
     );
     let mut r = Html(body).into_response();
     let h = r.headers_mut();
@@ -222,6 +250,10 @@ td.n{{white-space:nowrap;color:var(--muted);text-align:right}}a{{color:var(--lin
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
+    );
+    h.insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Language, Cookie"),
     );
     if st.cfg.content_sandbox {
         sandbox(h);
@@ -241,7 +273,8 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(human(10), "10 B");
-        assert_eq!(human(1536), "1.5 KiB");
+        assert_eq!(human(10, Lang::En), "10\u{a0}B");
+        assert_eq!(human(1536, Lang::En), "1.5\u{a0}KiB");
+        assert_eq!(human(1536, Lang::De), "1,5\u{a0}KiB");
     }
 }

@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
-<title>My Shares &middot; fileshare</title>
+<title data-i18n="docTitle">My Shares · fileshare</title>
 <style>
 :root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--warn:#9a5b00;--field:#8e8e93}
 @media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--warn:#f0a840;--field:#7c7c80}}
@@ -58,46 +58,52 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
 #newToken{display:none;margin-top:8px}
 #newToken input{width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg)}
 .empty{padding:16px 0;color:var(--muted)}
+#filter{width:20em;max-width:100%}
 .editform{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:2px 0}
 .editform input{flex:1;min-width:10em}
 .editform button{padding:4px 10px}
 #more{margin-top:12px}
+footer{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+nav.lang{display:flex;gap:4px;font-size:13px}
+nav.lang button{background:transparent;color:var(--accent);padding:2px 6px;border-radius:6px;min-height:24px;font-weight:400}
+nav.lang button:hover,nav.lang button:active{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+nav.lang button[aria-pressed=true]{color:var(--fg);font-weight:600;cursor:default}
 </style>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
 <main id="main" tabindex="-1">
 <header>
-  <h1>My Shares</h1>
+  <h1 data-i18n="myShares">My Shares</h1>
   <span id="who" class="small"></span>
-  <a href="/">Upload</a>
-  <form method="post" action="/auth/logout" style="margin:0"><button class="ghost" type="submit">Log Out</button></form>
+  <a href="/" data-i18n="upload">Upload</a>
+  <form method="post" action="/auth/logout" style="margin:0"><button class="ghost" type="submit" data-i18n="logOut">Log Out</button></form>
 </header>
 
 <section class="card">
-  <h2>Shared Content</h2>
+  <h2 data-i18n="shared">Shared Content</h2>
   <div class="row">
-    <input id="filter" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Filter by name or description&hellip;" aria-label="Filter by name or description">
-    <label class="small" id="allBox" hidden><input type="checkbox" id="all"> all users (admin)</label>
+    <input id="filter" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Filter by name or description…" aria-label="Filter by name or description" data-i18n-attr="placeholder:filterPh;aria-label:filterLabel">
+    <label class="small" id="allBox" hidden><input type="checkbox" id="all"> <span data-i18n="allUsers">all users (admin)</span></label>
     <span id="count" class="small" aria-live="polite"></span>
     <span style="flex:1"></span>
-    <button class="ghost" id="refresh" type="button">Refresh</button>
-    <button class="danger" id="delSel" type="button" disabled>Delete Selected</button>
-    <button class="danger" id="delAll" type="button">Delete All of Mine</button>
+    <button class="ghost" id="refresh" type="button" data-i18n="refresh">Refresh</button>
+    <button class="danger" id="delSel" type="button" disabled data-i18n="deleteSelected">Delete Selected</button>
+    <button class="danger" id="delAll" type="button" data-i18n="deleteAll">Delete All of Mine</button>
   </div>
   <div id="msg" class="msg" role="status"></div>
   <div class="tablewrap">
   <table>
     <thead><tr>
-      <th><input type="checkbox" id="selAll" aria-label="Select all"></th>
-      <th class="sort" data-k="name"><button type="button">Name <span class="arrow" aria-hidden="true"></span></button></th>
-      <th class="sort" data-k="files"><button type="button">Files <span class="arrow" aria-hidden="true"></span></button></th>
-      <th class="sort" data-k="size"><button type="button">Size <span class="arrow" aria-hidden="true"></span></button></th>
-      <th class="sort" data-k="created"><button type="button">Created <span class="arrow" aria-hidden="true"></span></button></th>
-      <th class="sort" data-k="expires_at"><button type="button">Expires <span class="arrow" aria-hidden="true"></span></button></th>
-      <th class="sort" data-k="owner" id="ownerCol" hidden><button type="button">Owner <span class="arrow" aria-hidden="true"></span></button></th>
-      <th>Link</th>
-      <th><span class="sr-only">Actions</span></th>
+      <th><input type="checkbox" id="selAll" aria-label="Select all" data-i18n-attr="aria-label:selectAll"></th>
+      <th class="sort" data-k="name"><button type="button"><span data-i18n="colName">Name</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="files"><button type="button"><span data-i18n="colFiles">Files</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="size"><button type="button"><span data-i18n="colSize">Size</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="created"><button type="button"><span data-i18n="colCreated">Created</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="expires_at"><button type="button"><span data-i18n="colExpires">Expires</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th class="sort" data-k="owner" id="ownerCol" hidden><button type="button"><span data-i18n="colOwner">Owner</span> <span class="arrow" aria-hidden="true"></span></button></th>
+      <th data-i18n="colLink">Link</th>
+      <th><span class="sr-only" data-i18n="colActions">Actions</span></th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
@@ -107,54 +113,219 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
 </section>
 
 <section class="card">
-  <h2>Personal Access Tokens</h2>
-  <p class="small" style="margin-top:0">For scripts and agents: <code>Authorization: Bearer &lt;token&gt;</code> on the upload API and <code>/mcp</code>. What they upload belongs to you and shows up above. A token is shown once; revoke it here.</p>
+  <h2 data-i18n="tokens">Personal Access Tokens</h2>
+  <p class="small" style="margin-top:0"><span data-i18n="tokIntro1">For scripts and agents:</span> <code>Authorization: Bearer &lt;token&gt;</code> <span data-i18n="tokIntro2">on the upload API and</span> <code>/mcp</code>. <span data-i18n="tokIntro3">What they upload belongs to you and shows up above. A token is shown once; revoke it here.</span></p>
   <form class="row" id="tokForm">
-    <label class="small" for="tokName">Name</label>
-    <input id="tokName" name="tokenName" type="text" placeholder="e.g. laptop curl&hellip;" maxlength="100" autocomplete="off">
-    <label class="small" for="tokExp">Lifetime</label>
+    <label class="small" for="tokName" data-i18n="colName">Name</label>
+    <input id="tokName" name="tokenName" type="text" placeholder="e.g. laptop curl…" maxlength="100" autocomplete="off" data-i18n-attr="placeholder:tokNamePh">
+    <label class="small" for="tokExp" data-i18n="lifetime">Lifetime</label>
     <select id="tokExp" name="tokenLifetime">
       <option value="7d">7 days</option><option value="30d">30 days</option>
-      <option value="90d" selected>90 days</option><option value="365d">1 year</option>
+      <option value="90d" selected>90 days</option><option value="365d" data-i18n="year1">1 year</option>
     </select>
-    <button id="tokGo" type="submit">Create Token</button>
+    <button id="tokGo" type="submit" data-i18n="createToken">Create Token</button>
   </form>
-  <div id="newToken" role="region" aria-label="New token">
-    <label class="small" for="tokVal">New token &ndash; copy it now, it won&rsquo;t be shown again</label>
-    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="tokVal" readonly><button id="tokCopy" type="button">Copy Token</button></div>
+  <div id="newToken" role="region" aria-label="New token" data-i18n-attr="aria-label:newToken">
+    <label class="small" for="tokVal" data-i18n="newTokenLabel">New token – copy it now, it won’t be shown again</label>
+    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="tokVal" readonly><button id="tokCopy" type="button" data-i18n="copyToken">Copy Token</button></div>
   </div>
   <div id="tokMsg" class="msg" role="status"></div>
   <div class="tablewrap">
   <table>
-    <thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
+    <thead><tr><th data-i18n="colName">Name</th><th data-i18n="colCreated">Created</th><th data-i18n="colExpires">Expires</th><th data-i18n="colLastUsed">Last used</th><th><span class="sr-only" data-i18n="colActions">Actions</span></th></tr></thead>
     <tbody id="tokRows"></tbody>
   </table>
   </div>
-  <div id="tokEmpty" class="empty" hidden>No tokens.</div>
+  <div id="tokEmpty" class="empty" hidden data-i18n="noTokens">No tokens.</div>
 </section>
-<p class="small" id="foot"></p>
+<footer><p class="small" id="foot"></p></footer>
 </main>
 <script>
 "use strict";
 const CONF = /*CONFIG*/{};
+const STRINGS = {
+  en: {
+    docTitle: "My Shares · fileshare",
+    skip: "Skip to content",
+    myShares: "My Shares",
+    upload: "Upload",
+    logOut: "Log Out",
+    admin: "admin",
+    shared: "Shared Content",
+    filterPh: "Filter by name or description…",
+    filterLabel: "Filter by name or description",
+    allUsers: "all users (admin)",
+    refresh: "Refresh",
+    refreshing: "Refreshing…",
+    deleteSelected: "Delete Selected",
+    deleteSelectedN: "Delete Selected ({n})",
+    deleteAll: "Delete All of Mine",
+    selectAll: "Select all",
+    selectRow: "Select {name}",
+    colName: "Name", colFiles: "Files", colSize: "Size", colCreated: "Created", colExpires: "Expires",
+    colOwner: "Owner", colLink: "Link", colActions: "Actions", colLastUsed: "Last used",
+    tokens: "Personal Access Tokens",
+    tokIntro1: "For scripts and agents:",
+    tokIntro2: "on the upload API and",
+    tokIntro3: "What they upload belongs to you and shows up above. A token is shown once; revoke it here.",
+    tokNamePh: "e.g. laptop curl…",
+    lifetime: "Lifetime",
+    days: { one: "{n} day", other: "{n} days" },
+    year1: "1 year",
+    createToken: "Create Token",
+    creating: "Creating…",
+    newToken: "New token",
+    newTokenLabel: "New token – copy it now, it won’t be shown again",
+    copyToken: "Copy Token",
+    noTokens: "No tokens.",
+    copy: "Copy",
+    copied: "Copied",
+    copiedMsg: "Copied.",
+    copyPrompt: "Copy:",
+    copyLinkTo: "Copy link to {name}",
+    copyUploadLinkOf: "Copy upload link of {name}",
+    loadFailed: "Loading failed: {why}. Use Refresh to try again.",
+    descPh: "Description (empty to remove)…",
+    descOf: "Description of {name}",
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    edit: "Edit",
+    editTitle: "Change the description",
+    editOf: "Edit description of {name}",
+    uploadLinkBadge: "upload link",
+    receivingUntil: "receiving until {when}",
+    uploadPage: "Upload Page",
+    uploadPageOf: "Upload page of {name}",
+    open: "Open",
+    openName: "Open {name}",
+    uploadLinkInline: "upload link ",
+    close: "Close",
+    closeName: "Close {name}",
+    del: "Delete",
+    delName: "Delete {name}",
+    showMore: "Show {more} More ({rest} Not Shown)",
+    noMatch: "Nothing matches the filter.",
+    nothing: "Nothing shared right now.",
+    countOf: "{shown} of {total}",
+    descSaved: "Description saved.",
+    saveFailed: "Saving failed: {why}. Try again.",
+    confirmDelete: { one: "Delete {n} item? Its link stops working immediately.", other: "Delete {n} items? Their links stop working immediately." },
+    sharesDeleted: { one: "Deleted {n} share", other: "Deleted {n} shares" },
+    linksClosed: { one: ", closed {n} link", other: ", closed {n} links" },
+    notFound: "; {n} not found",
+    deleteFailed: "Delete failed: {why}. Try again.",
+    confirmDeleteAll: "Delete ALL of your shares and close all of your upload links? This can’t be undone.",
+    never: "never",
+    revoke: "Revoke",
+    revokeName: "Revoke {name}",
+    confirmRevoke: "Revoke token “{name}”? Anything using it stops working.",
+    revoked: "Revoked.",
+    revokeFailed: "Revoke failed: {why}. Try again.",
+    tokLoadFailed: "Loading tokens failed: {why}. Reload the page to try again.",
+    tokNameMissing: "Give the token a name.",
+    tokCreated: "Token created.",
+    tokCreateFailed: "Creating the token failed: {why}. Try again.",
+    tokCopyFailed: "Copying failed: press Ctrl+C (⌘C) to copy the selected token.",
+    networkError: "network error",
+    notLoggedIn: "not logged in",
+  },
+  de: {
+    docTitle: "Meine Freigaben · fileshare",
+    skip: "Zum Inhalt springen",
+    myShares: "Meine Freigaben",
+    upload: "Hochladen",
+    logOut: "Abmelden",
+    admin: "Admin",
+    shared: "Geteilte Inhalte",
+    filterPh: "Nach Name oder Beschreibung filtern…",
+    filterLabel: "Nach Name oder Beschreibung filtern",
+    allUsers: "alle Benutzer (Admin)",
+    refresh: "Aktualisieren",
+    refreshing: "Wird aktualisiert…",
+    deleteSelected: "Auswahl löschen",
+    deleteSelectedN: "Auswahl löschen ({n})",
+    deleteAll: "Alle meine löschen",
+    selectAll: "Alle auswählen",
+    selectRow: "{name} auswählen",
+    colName: "Name", colFiles: "Dateien", colSize: "Größe", colCreated: "Erstellt", colExpires: "Läuft ab",
+    colOwner: "Besitzer", colLink: "Link", colActions: "Aktionen", colLastUsed: "Zuletzt verwendet",
+    tokens: "Persönliche Zugriffstoken",
+    tokIntro1: "Für Skripte und Agenten:",
+    tokIntro2: "bei der Upload-API und",
+    tokIntro3: "Was sie hochladen, gehört Ihnen und erscheint oben. Ein Token wird nur einmal angezeigt; widerrufen können Sie es hier.",
+    tokNamePh: "z.\u00a0B. Laptop curl…",
+    lifetime: "Gültigkeit",
+    days: { one: "{n} Tag", other: "{n} Tage" },
+    year1: "1 Jahr",
+    createToken: "Token erstellen",
+    creating: "Wird erstellt…",
+    newToken: "Neues Token",
+    newTokenLabel: "Neues Token – jetzt kopieren, es wird nicht noch einmal angezeigt",
+    copyToken: "Token kopieren",
+    noTokens: "Keine Token.",
+    copy: "Kopieren",
+    copied: "Kopiert",
+    copiedMsg: "Kopiert.",
+    copyPrompt: "Kopieren:",
+    copyLinkTo: "Link zu {name} kopieren",
+    copyUploadLinkOf: "Upload-Link von {name} kopieren",
+    loadFailed: "Laden fehlgeschlagen: {why}. Versuchen Sie es mit „Aktualisieren“ erneut.",
+    descPh: "Beschreibung (leer zum Entfernen)…",
+    descOf: "Beschreibung von {name}",
+    save: "Speichern",
+    saving: "Wird gespeichert…",
+    cancel: "Abbrechen",
+    edit: "Bearbeiten",
+    editTitle: "Beschreibung ändern",
+    editOf: "Beschreibung von {name} bearbeiten",
+    uploadLinkBadge: "Upload-Link",
+    receivingUntil: "empfängt bis {when}",
+    uploadPage: "Upload-Seite",
+    uploadPageOf: "Upload-Seite von {name}",
+    open: "Öffnen",
+    openName: "{name} öffnen",
+    uploadLinkInline: "Upload-Link ",
+    close: "Schließen",
+    closeName: "{name} schließen",
+    del: "Löschen",
+    delName: "{name} löschen",
+    showMore: "{more} weitere anzeigen ({rest} ausgeblendet)",
+    noMatch: "Nichts passt zum Filter.",
+    nothing: "Zurzeit ist nichts geteilt.",
+    countOf: "{shown} von {total}",
+    descSaved: "Beschreibung gespeichert.",
+    saveFailed: "Speichern fehlgeschlagen: {why}. Versuchen Sie es erneut.",
+    confirmDelete: { one: "{n} Eintrag löschen? Sein Link funktioniert dann sofort nicht mehr.", other: "{n} Einträge löschen? Ihre Links funktionieren dann sofort nicht mehr." },
+    sharesDeleted: { one: "{n} Freigabe gelöscht", other: "{n} Freigaben gelöscht" },
+    linksClosed: { one: ", {n} Link geschlossen", other: ", {n} Links geschlossen" },
+    notFound: "; {n} nicht gefunden",
+    deleteFailed: "Löschen fehlgeschlagen: {why}. Versuchen Sie es erneut.",
+    confirmDeleteAll: "ALLE Ihre Freigaben löschen und alle Ihre Upload-Links schließen? Das lässt sich nicht rückgängig machen.",
+    never: "nie",
+    revoke: "Widerrufen",
+    revokeName: "{name} widerrufen",
+    confirmRevoke: "Token „{name}“ widerrufen? Alles, was es verwendet, funktioniert dann nicht mehr.",
+    revoked: "Widerrufen.",
+    revokeFailed: "Widerrufen fehlgeschlagen: {why}. Versuchen Sie es erneut.",
+    tokLoadFailed: "Token konnten nicht geladen werden: {why}. Laden Sie die Seite neu, um es erneut zu versuchen.",
+    tokNameMissing: "Geben Sie dem Token einen Namen.",
+    tokCreated: "Token erstellt.",
+    tokCreateFailed: "Token konnte nicht erstellt werden: {why}. Versuchen Sie es erneut.",
+    tokCopyFailed: "Kopieren fehlgeschlagen: Drücken Sie Strg+C (⌘C), um das markierte Token zu kopieren.",
+    networkError: "Netzwerkfehler",
+    notLoggedIn: "nicht angemeldet",
+  },
+};
+/*I18N*/
 const $ = (id) => document.getElementById(id);
-const num1 = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const num0 = new Intl.NumberFormat();
-const human = (n) => { const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? num1.format(n) : num0.format(n)) + "\u00a0" + u[i]; };
-const dtf = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const df = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const when = (t) => t ? dtf.format(new Date(t * 1000)) : "–";
-// Words in the page's language (English), like the rest of the page.
-const rtf = new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto", style: "short" });
-function rel(t) {
-  const d = t - Date.now() / 1000, a = Math.abs(d);
-  return a < 3600 ? rtf.format(Math.round(d / 60), "minute") : a < 172800 ? rtf.format(Math.round(d / 3600), "hour") : rtf.format(Math.round(d / 86400), "day");
-}
 const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; };
 
-$("who").textContent = CONF.name + (CONF.admin ? " · admin" : "");
+$("who").textContent = CONF.name + (CONF.admin ? " · " + t("admin") : "");
 $("foot").replaceChildren(el("span", { translate: false, textContent: "fileshare" }), " " + (CONF.version || ""));
+langSwitcher(document.querySelector("footer"));
 if (CONF.admin) $("allBox").hidden = false;
+for (const o of $("tokExp").options) { const d = parseInt(o.value, 10); if (d < 365) o.textContent = t("days", { n: d }); }
 
 let items = [];
 let sortKey = "created", desc = true;
@@ -189,16 +360,16 @@ const label = (it) => it.description || it.name;
 const matches = (it, f) => !f || [label(it), it.name, it.owner || ""].some((s) => s.toLowerCase().includes(f));
 
 // fetch throws a TypeError ("Failed to fetch") when the network is down.
-const why = (e) => (e instanceof TypeError ? "network error" : e.message).replace(/\.$/, "");
+const why = (e) => (e instanceof TypeError ? t("networkError") : e.message).replace(/\.$/, "");
 function msg(id, text, cls) { $(id).textContent = text; $(id).className = "msg " + (cls || ""); }
 
 async function api(method, path, body) {
   const opt = { method, headers: {} };
   if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   const r = await fetch(path, opt);
-  if (r.status === 401) { location.href = "/auth/login?next=/me"; throw new Error("not logged in"); }
+  if (r.status === 401) { location.href = "/auth/login?next=/me"; throw new Error(t("notLoggedIn")); }
   const text = await r.text();
-  if (!r.ok) throw new Error(text.trim() || r.statusText);
+  if (!r.ok) throw new Error(errText(r.status, text) || r.statusText);
   try { return JSON.parse(text); } catch (_) { return text; }
 }
 
@@ -207,20 +378,20 @@ async function load() {
     items = await api("GET", "/api/me/shares" + ($("all").checked ? "?all=1" : ""));
     for (const k of [...selected]) if (!items.some((it) => key(it) === k)) selected.delete(k);
     render();
-  } catch (e) { msg("msg", "Loading failed: " + why(e) + ". Use Refresh to try again.", "err"); }
+  } catch (e) { msg("msg", t("loadFailed", { why: why(e) }), "err"); }
 }
 
 // Confirm on the button itself, where the user is looking.
 function copied(btn) {
-  const t = btn.textContent;
-  btn.textContent = "Copied";
-  setTimeout(() => { btn.textContent = t; }, 2000);
+  const before = btn.textContent;
+  btn.textContent = t("copied");
+  setTimeout(() => { btn.textContent = before; }, 2000);
 }
-function copyBtn(text, what) {
-  const b = el("button", { className: "link", type: "button", textContent: "Copy", onclick: async () => {
-    try { await navigator.clipboard.writeText(text); copied(b); msg("msg", "Copied.", "ok"); } catch (_) { prompt("Copy:", text); }
+function copyBtn(text, ariaLabel) {
+  const b = el("button", { className: "link", type: "button", textContent: t("copy"), onclick: async () => {
+    try { await navigator.clipboard.writeText(text); copied(b); msg("msg", t("copiedMsg"), "ok"); } catch (_) { prompt(t("copyPrompt"), text); }
   }});
-  b.setAttribute("aria-label", "Copy " + what);
+  b.setAttribute("aria-label", ariaLabel);
   return b;
 }
 
@@ -243,38 +414,39 @@ function render() {
   const soon = Date.now() / 1000 + 86400;
   let editor = null;
   $("rows").replaceChildren(...v.slice(0, limit).map((it) => {
+    const name = label(it);
     const cb = el("input", { type: "checkbox", checked: selected.has(key(it)), onchange: (e) => { e.target.checked ? selected.add(key(it)) : selected.delete(key(it)); updateSel(); } });
-    cb.setAttribute("aria-label", "Select " + label(it));
-    const name = el("td", { className: "name" });
+    cb.setAttribute("aria-label", t("selectRow", { name }));
+    const cell = el("td", { className: "name" });
     if (editing === key(it)) {
-      editor = el("input", { type: "text", name: "description", value: it.description || "", maxLength: 200, autocomplete: "off", placeholder: "Description (empty to remove)…" });
-      editor.setAttribute("aria-label", "Description of " + label(it));
+      editor = el("input", { type: "text", name: "description", value: it.description || "", maxLength: 200, autocomplete: "off", placeholder: t("descPh") });
+      editor.setAttribute("aria-label", t("descOf", { name }));
       editor.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); stopEdit(it); } });
-      const save = el("button", { type: "submit", textContent: "Save" });
-      name.append(el("form", { className: "editform", onsubmit: (e) => { e.preventDefault(); saveDesc(it, editor.value, save); } },
-        editor, save, el("button", { className: "ghost", type: "button", textContent: "Cancel", onclick: () => stopEdit(it) })));
+      const save = el("button", { type: "submit", textContent: t("save") });
+      cell.append(el("form", { className: "editform", onsubmit: (e) => { e.preventDefault(); saveDesc(it, editor.value, save); } },
+        editor, save, el("button", { className: "ghost", type: "button", textContent: t("cancel"), onclick: () => stopEdit(it) })));
     } else {
-      name.append(label(it));
+      cell.append(name);
       if (it.kind === "share") {
-        const ed = el("button", { className: "link", type: "button", textContent: "Edit", title: "Change the description", onclick: () => startEdit(it) });
-        ed.setAttribute("aria-label", "Edit description of " + label(it));
+        const ed = el("button", { className: "link", type: "button", textContent: t("edit"), title: t("editTitle"), onclick: () => startEdit(it) });
+        ed.setAttribute("aria-label", t("editOf", { name }));
         ed.dataset.edit = key(it);
-        name.append(" ", ed);
+        cell.append(" ", ed);
       }
     }
-    if (it.description) name.append(el("span", { className: "fname" }, it.name));
-    if (it.kind === "link") name.append(el("span", { className: "badge", textContent: "upload link" }));
-    else if (it.link) name.append(el("span", { className: "badge", textContent: "receiving until " + when(it.link.closes_at) }));
+    if (it.description) cell.append(el("span", { className: "fname" }, it.name));
+    if (it.kind === "link") cell.append(el("span", { className: "badge", textContent: t("uploadLinkBadge") }));
+    else if (it.link) cell.append(el("span", { className: "badge", textContent: t("receivingUntil", { when: when(it.link.closes_at) }) }));
     const exp = el("td", { className: "nowrap" + (it.expires_at < soon ? " soon" : ""), title: when(it.expires_at) }, rel(it.expires_at));
-    const open = el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", textContent: it.kind === "link" ? "Upload Page" : "Open" });
-    open.setAttribute("aria-label", (it.kind === "link" ? "Upload page of " : "Open ") + label(it));
-    const link = el("td", { className: "nowrap" }, open,
-      " · ", copyBtn(it.url, (it.kind === "link" ? "upload link of " : "link to ") + label(it)));
-    if (it.link && it.kind === "share") link.append(" · ", el("span", { className: "small" }, "upload link "), copyBtn(it.link.upload_url, "upload link of " + label(it)));
-    const del = el("button", { className: "link", type: "button", textContent: it.kind === "link" ? "Close" : "Delete", onclick: () => remove([it]) });
-    del.setAttribute("aria-label", (it.kind === "link" ? "Close " : "Delete ") + label(it));
-    const tds = [el("td", {}, cb), name, el("td", { className: "n" }, num0.format(it.files)), el("td", { className: "n" }, it.kind === "link" ? "–" : human(it.size)),
-      el("td", { className: "nowrap", title: when(it.created) }, df.format(new Date(it.created * 1000))), exp];
+    const isLink = it.kind === "link";
+    const open = el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", textContent: t(isLink ? "uploadPage" : "open") });
+    open.setAttribute("aria-label", t(isLink ? "uploadPageOf" : "openName", { name }));
+    const link = el("td", { className: "nowrap" }, open, " · ", copyBtn(it.url, t(isLink ? "copyUploadLinkOf" : "copyLinkTo", { name })));
+    if (it.link && !isLink) link.append(" · ", el("span", { className: "small" }, t("uploadLinkInline")), copyBtn(it.link.upload_url, t("copyUploadLinkOf", { name })));
+    const del = el("button", { className: "link", type: "button", textContent: t(isLink ? "close" : "del"), onclick: () => remove([it]) });
+    del.setAttribute("aria-label", t(isLink ? "closeName" : "delName", { name }));
+    const tds = [el("td", {}, cb), cell, el("td", { className: "n" }, fmtInt.format(it.files)), el("td", { className: "n" }, isLink ? "–" : human(it.size)),
+      el("td", { className: "nowrap", title: when(it.created) }, fmtDate.format(new Date(it.created * 1000))), exp];
     if (all) tds.push(el("td", {}, it.owner || ""));
     tds.push(link, el("td", {}, del));
     return el("tr", {}, ...tds);
@@ -282,11 +454,11 @@ function render() {
   if (editor && focusEditor) { focusEditor = false; editor.focus(); editor.select(); }
   const rest = v.length - limit;
   $("more").hidden = rest <= 0;
-  $("more").textContent = "Show " + num0.format(Math.min(PAGE, rest)) + " More (" + num0.format(rest) + " Not Shown)";
+  $("more").textContent = t("showMore", { more: fmtInt.format(Math.min(PAGE, rest)), rest: fmtInt.format(rest) });
   syncUrl();
   $("empty").hidden = v.length > 0;
-  $("empty").textContent = items.length ? "Nothing matches the filter." : "Nothing shared right now.";
-  $("count").textContent = f ? v.length + " of " + items.length : "";
+  $("empty").textContent = t(items.length ? "noMatch" : "nothing");
+  $("count").textContent = f ? t("countOf", { shown: fmtInt.format(v.length), total: fmtInt.format(items.length) }) : "";
   const nsel = v.filter((it) => selected.has(key(it))).length;
   $("selAll").checked = v.length > 0 && nsel === v.length;
   $("selAll").indeterminate = nsel > 0 && nsel < v.length;
@@ -295,7 +467,7 @@ function render() {
 
 function updateSel() {
   $("delSel").disabled = !selected.size;
-  $("delSel").textContent = selected.size ? "Delete Selected (" + num0.format(selected.size) + ")" : "Delete Selected";
+  $("delSel").textContent = selected.size ? t("deleteSelectedN", { n: selected.size }) : t("deleteSelected");
 }
 
 // Edit a description in place; Escape or Cancel goes back to the Edit button.
@@ -305,13 +477,13 @@ function focusEditButton(k) {
 }
 function stopEdit(it) { editing = null; render(); focusEditButton(key(it)); }
 async function saveDesc(it, d, btn) {
-  btn.disabled = true; btn.textContent = "Saving…";
+  btn.disabled = true; btn.textContent = t("saving");
   try {
     await api("PATCH", "/api/me/shares/" + encodeURIComponent(it.token), { description: d });
-    msg("msg", "Description saved.", "ok");
+    msg("msg", t("descSaved"), "ok");
   } catch (e) {
-    msg("msg", "Saving failed: " + why(e) + ". Try again.", "err");
-    btn.disabled = false; btn.textContent = "Save";
+    msg("msg", t("saveFailed", { why: why(e) }), "err");
+    btn.disabled = false; btn.textContent = t("save");
     return;
   }
   editing = null;
@@ -323,13 +495,13 @@ async function remove(list) {
   const shares = list.filter((it) => it.kind === "share").map((it) => it.token);
   const links = list.filter((it) => it.kind === "link").map((it) => it.token);
   const n = shares.length + links.length;
-  if (!n || !confirm("Delete " + n + " item(s)? Their links stop working immediately.")) return;
+  if (!n || !confirm(t("confirmDelete", { n }))) return;
   try {
     // used upload links go with their share: close them first
     for (const it of list) if (it.kind === "share" && it.link) links.push(it.link.upload_token);
     const r = await api("POST", "/api/me/delete", { shares, links });
-    msg("msg", "Deleted " + r.deleted + " share(s)" + (r.closed ? ", closed " + r.closed + " link(s)" : "") + (r.failed.length ? "; " + r.failed.length + " not found" : "") + ".", r.failed.length ? "err" : "ok");
-  } catch (e) { msg("msg", "Delete failed: " + why(e) + ". Try again.", "err"); }
+    msg("msg", t("sharesDeleted", { n: r.deleted }) + (r.closed ? t("linksClosed", { n: r.closed }) : "") + (r.failed.length ? t("notFound", { n: r.failed.length }) : "") + ".", r.failed.length ? "err" : "ok");
+  } catch (e) { msg("msg", t("deleteFailed", { why: why(e) }), "err"); }
   for (const it of list) selected.delete(key(it));
   load();
 }
@@ -343,9 +515,9 @@ $("all").addEventListener("change", () => { selected.clear(); limit = PAGE; load
 $("more").addEventListener("click", () => { limit += PAGE; render(); });
 $("refresh").addEventListener("click", async () => {
   const b = $("refresh");
-  b.disabled = true; b.textContent = "Refreshing…";
+  b.disabled = true; b.textContent = t("refreshing");
   await load();
-  b.disabled = false; b.textContent = "Refresh";
+  b.disabled = false; b.textContent = t("refresh");
 });
 $("selAll").addEventListener("change", (e) => {
   const f = $("filter").value.trim().toLowerCase();
@@ -354,11 +526,11 @@ $("selAll").addEventListener("change", (e) => {
 });
 $("delSel").addEventListener("click", () => remove(items.filter((it) => selected.has(key(it)))));
 $("delAll").addEventListener("click", async () => {
-  if (!confirm("Delete ALL of your shares and close all of your upload links? This can't be undone.")) return;
+  if (!confirm(t("confirmDeleteAll"))) return;
   try {
     const r = await api("POST", "/api/me/delete", { all: true });
-    msg("msg", "Deleted " + r.deleted + " share(s), closed " + r.closed + " link(s).", "ok");
-  } catch (e) { msg("msg", "Delete failed: " + why(e) + ". Try again.", "err"); }
+    msg("msg", t("sharesDeleted", { n: r.deleted }) + t("linksClosed", { n: r.closed }) + ".", "ok");
+  } catch (e) { msg("msg", t("deleteFailed", { why: why(e) }), "err"); }
   selected.clear(); load();
 });
 
@@ -366,38 +538,38 @@ $("delAll").addEventListener("click", async () => {
 async function loadTokens() {
   try {
     const v = await api("GET", "/api/me/tokens");
-    $("tokRows").replaceChildren(...v.map((t) => el("tr", {},
-      el("td", { className: "name" }, t.name),
-      el("td", { className: "nowrap" }, when(t.created)),
-      el("td", { className: "nowrap" }, t.expires_at ? when(t.expires_at) : "never"),
-      el("td", { className: "nowrap" }, t.last_used ? rel(t.last_used) : "never"),
-      el("td", {}, el("button", { className: "link", type: "button", textContent: "Revoke", ariaLabel: "Revoke " + t.name, onclick: async () => {
-        if (!confirm("Revoke token \u201c" + t.name + "\u201d? Anything using it stops working.")) return;
-        try { await api("DELETE", "/api/me/tokens/" + encodeURIComponent(t.id)); msg("tokMsg", "Revoked.", "ok"); } catch (e) { msg("tokMsg", "Revoke failed: " + why(e) + ". Try again.", "err"); }
+    $("tokRows").replaceChildren(...v.map((tok) => el("tr", {},
+      el("td", { className: "name" }, tok.name),
+      el("td", { className: "nowrap" }, when(tok.created)),
+      el("td", { className: "nowrap" }, tok.expires_at ? when(tok.expires_at) : t("never")),
+      el("td", { className: "nowrap" }, tok.last_used ? rel(tok.last_used) : t("never")),
+      el("td", {}, el("button", { className: "link", type: "button", textContent: t("revoke"), ariaLabel: t("revokeName", { name: tok.name }), onclick: async () => {
+        if (!confirm(t("confirmRevoke", { name: tok.name }))) return;
+        try { await api("DELETE", "/api/me/tokens/" + encodeURIComponent(tok.id)); msg("tokMsg", t("revoked"), "ok"); } catch (e) { msg("tokMsg", t("revokeFailed", { why: why(e) }), "err"); }
         loadTokens();
       }})))));
     $("tokEmpty").hidden = v.length > 0;
-  } catch (e) { msg("tokMsg", "Loading tokens failed: " + why(e) + ". Reload the page to try again.", "err"); }
+  } catch (e) { msg("tokMsg", t("tokLoadFailed", { why: why(e) }), "err"); }
 }
 $("tokForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const go = $("tokGo");
   if (go.disabled) return;
   const name = $("tokName").value.trim();
-  if (!name) { msg("tokMsg", "Give the token a name.", "err"); $("tokName").focus(); return; }
-  go.disabled = true; go.textContent = "Creating…";
+  if (!name) { msg("tokMsg", t("tokNameMissing"), "err"); $("tokName").focus(); return; }
+  go.disabled = true; go.textContent = t("creating");
   try {
     const r = await api("POST", "/api/me/tokens", { name, expires: $("tokExp").value });
     $("tokVal").value = r.token; $("newToken").style.display = "block"; $("tokName").value = "";
     $("tokVal").focus(); $("tokVal").select();
-    msg("tokMsg", "Token created.", "ok"); loadTokens();
-  } catch (e) { msg("tokMsg", "Creating the token failed: " + why(e) + ". Try again.", "err"); }
-  finally { go.disabled = false; go.textContent = "Create Token"; }
+    msg("tokMsg", t("tokCreated"), "ok"); loadTokens();
+  } catch (e) { msg("tokMsg", t("tokCreateFailed", { why: why(e) }), "err"); }
+  finally { go.disabled = false; go.textContent = t("createToken"); }
 });
 $("tokVal").addEventListener("focus", (e) => e.target.select());
 $("tokCopy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("tokVal").value); $("tokCopy").textContent = "Copied"; setTimeout(() => { $("tokCopy").textContent = "Copy Token"; }, 2000); msg("tokMsg", "Copied.", "ok"); }
-  catch (_) { $("tokVal").focus(); $("tokVal").select(); msg("tokMsg", "Copying failed: press Ctrl+C (⌘C) to copy the selected token.", "err"); }
+  try { await navigator.clipboard.writeText($("tokVal").value); $("tokCopy").textContent = t("copied"); setTimeout(() => { $("tokCopy").textContent = t("copyToken"); }, 2000); msg("tokMsg", t("copiedMsg"), "ok"); }
+  catch (_) { $("tokVal").focus(); $("tokVal").select(); msg("tokMsg", t("tokCopyFailed"), "err"); }
 });
 
 load(); loadTokens();

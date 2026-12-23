@@ -5,6 +5,7 @@ mod access;
 mod filedrop;
 #[cfg(test)]
 mod http_tests;
+mod i18n;
 mod mcp;
 mod me;
 mod oidc;
@@ -27,9 +28,9 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    serve::ListenerExt,
     response::{IntoResponse, Redirect, Response},
     routing::get,
+    serve::ListenerExt,
 };
 
 use store::Store;
