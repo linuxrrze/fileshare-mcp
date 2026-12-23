@@ -61,7 +61,7 @@ jobs:
     env:
       IS_MAIN: ${{ github.ref == 'refs/heads/main' }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Nothing here pushes to git: keep the token out of .git/config.
           persist-credentials: false
@@ -195,7 +195,7 @@ jobs:
     permissions:
       contents: write   # push the digest bump commit
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Record base image digest
         env:
