@@ -5,24 +5,36 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<title>My shares &middot; fileshare</title>
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<title>My Shares &middot; fileshare</title>
 <style>
 :root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--warn:#9a5b00;--field:#8e8e93}
 @media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111113;--card:#1c1c1e;--muted:#a1a1a6;--line:#3a3a3c;--accent:#4c9dff;--accent-fg:#06121f;--ok:#4cc26a;--err:#ff6b6b;--warn:#f0a840;--field:#7c7c80}}
 *{box-sizing:border-box}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);-webkit-tap-highlight-color:transparent}
+a,button,input,select,label{touch-action:manipulation}
+.skip{position:absolute;left:8px;top:-48px;padding:8px 12px;border-radius:8px;background:var(--card);color:var(--accent);z-index:1}
+.skip:focus{top:8px}
+main:focus{outline:none}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 main{max-width:1100px;margin:0 auto;padding:24px 16px}
 header{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-header h1{font-size:22px;margin:0;flex:1}
+header h1{font-size:22px;margin:0;flex:1;text-wrap:balance}
 a{color:var(--accent)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
-h2{font-size:17px;margin:0 0 12px}
+h2{font-size:17px;margin:0 0 12px;text-wrap:balance}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}
-button{font:inherit;border:0;border-radius:8px;padding:7px 14px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
+button{font:inherit;white-space:nowrap;border:0;border-radius:8px;padding:7px 14px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
 button.ghost{background:transparent;color:var(--accent);border:1px solid var(--field);font-weight:500}
 button.danger{background:var(--err);color:#fff}
 button.link{background:none;border:0;padding:2px 4px;margin:0 -4px;min-height:24px;color:var(--accent);font-weight:400;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+button:hover:not(:disabled),button:active:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--fg))}
+button.ghost:hover:not(:disabled),button.ghost:active:not(:disabled){background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:var(--accent)}
+button.danger:hover:not(:disabled),button.danger:active:not(:disabled){background:color-mix(in srgb,var(--err) 85%,#000)}
+button.link:hover:not(:disabled),button.link:active:not(:disabled){background:none;text-decoration-thickness:2px}
+a:hover{text-decoration-thickness:2px}
 button:disabled{opacity:.5;cursor:default}
 input[type=text],input[type=search],select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px}
 .tablewrap{overflow-x:auto}
@@ -33,7 +45,7 @@ th.sort button{all:unset;cursor:pointer;display:inline-flex;gap:4px;align-items:
 th.sort button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 th.sort button:hover{color:var(--fg)}
 th .arrow{font-size:11px}
-td.n{text-align:right;white-space:nowrap}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 td.nowrap{white-space:nowrap}
 td.name{word-break:break-word;min-width:160px}
 td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-all}
@@ -46,27 +58,32 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
 #newToken{display:none;margin-top:8px}
 #newToken input{width:100%;font:13px ui-monospace,monospace;padding:8px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--fg)}
 .empty{padding:16px 0;color:var(--muted)}
+.editform{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:2px 0}
+.editform input{flex:1;min-width:10em}
+.editform button{padding:4px 10px}
+#more{margin-top:12px}
 </style>
 </head>
 <body>
-<main>
+<a class="skip" href="#main">Skip to content</a>
+<main id="main" tabindex="-1">
 <header>
-  <h1>My shares</h1>
+  <h1>My Shares</h1>
   <span id="who" class="small"></span>
   <a href="/">Upload</a>
-  <form method="post" action="/auth/logout" style="margin:0"><button class="ghost" type="submit">Log out</button></form>
+  <form method="post" action="/auth/logout" style="margin:0"><button class="ghost" type="submit">Log Out</button></form>
 </header>
 
 <section class="card">
-  <h2>Shared content</h2>
+  <h2>Shared Content</h2>
   <div class="row">
-    <input id="filter" type="search" placeholder="Filter by name or description" aria-label="Filter by name or description">
+    <input id="filter" name="q" type="search" autocomplete="off" spellcheck="false" placeholder="Filter by name or description&hellip;" aria-label="Filter by name or description">
     <label class="small" id="allBox" hidden><input type="checkbox" id="all"> all users (admin)</label>
     <span id="count" class="small" aria-live="polite"></span>
     <span style="flex:1"></span>
     <button class="ghost" id="refresh" type="button">Refresh</button>
-    <button class="danger" id="delSel" type="button" disabled>Delete selected</button>
-    <button class="danger" id="delAll" type="button">Delete all of mine</button>
+    <button class="danger" id="delSel" type="button" disabled>Delete Selected</button>
+    <button class="danger" id="delAll" type="button">Delete All of Mine</button>
   </div>
   <div id="msg" class="msg" role="status"></div>
   <div class="tablewrap">
@@ -80,33 +97,36 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
       <th class="sort" data-k="expires_at"><button type="button">Expires <span class="arrow" aria-hidden="true"></span></button></th>
       <th class="sort" data-k="owner" id="ownerCol" hidden><button type="button">Owner <span class="arrow" aria-hidden="true"></span></button></th>
       <th>Link</th>
-      <th></th>
+      <th><span class="sr-only">Actions</span></th>
     </tr></thead>
     <tbody id="rows"></tbody>
   </table>
   </div>
   <div id="empty" class="empty" hidden></div>
+  <button class="ghost" id="more" type="button" hidden></button>
 </section>
 
 <section class="card">
-  <h2>Personal access tokens</h2>
+  <h2>Personal Access Tokens</h2>
   <p class="small" style="margin-top:0">For scripts and agents: <code>Authorization: Bearer &lt;token&gt;</code> on the upload API and <code>/mcp</code>. What they upload belongs to you and shows up above. A token is shown once; revoke it here.</p>
-  <div class="row">
-    <input id="tokName" type="text" placeholder="Name, e.g. laptop curl" maxlength="100" aria-label="Token name">
-    <select id="tokExp" aria-label="Token lifetime">
+  <form class="row" id="tokForm">
+    <label class="small" for="tokName">Name</label>
+    <input id="tokName" name="tokenName" type="text" placeholder="e.g. laptop curl&hellip;" maxlength="100" autocomplete="off">
+    <label class="small" for="tokExp">Lifetime</label>
+    <select id="tokExp" name="tokenLifetime">
       <option value="7d">7 days</option><option value="30d">30 days</option>
       <option value="90d" selected>90 days</option><option value="365d">1 year</option>
     </select>
-    <button id="tokGo" type="button">Create token</button>
-  </div>
+    <button id="tokGo" type="submit">Create Token</button>
+  </form>
   <div id="newToken" role="region" aria-label="New token">
-    <label class="small" for="tokVal">New token &ndash; copy it now, it won't be shown again</label>
-    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="tokVal" readonly><button id="tokCopy" type="button">Copy</button></div>
+    <label class="small" for="tokVal">New token &ndash; copy it now, it won&rsquo;t be shown again</label>
+    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="tokVal" readonly><button id="tokCopy" type="button">Copy Token</button></div>
   </div>
   <div id="tokMsg" class="msg" role="status"></div>
   <div class="tablewrap">
   <table>
-    <thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
     <tbody id="tokRows"></tbody>
   </table>
   </div>
@@ -118,27 +138,58 @@ td.name .fname{display:block;font-size:12px;color:var(--muted);word-break:break-
 "use strict";
 const CONF = /*CONFIG*/{};
 const $ = (id) => document.getElementById(id);
-const human = (n) => { const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return i ? n.toFixed(1) + " " + u[i] : n + " B"; };
-const when = (t) => t ? new Date(t * 1000).toLocaleString() : "–";
+const num1 = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const num0 = new Intl.NumberFormat();
+const human = (n) => { const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? num1.format(n) : num0.format(n)) + "\u00a0" + u[i]; };
+const dtf = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const df = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const when = (t) => t ? dtf.format(new Date(t * 1000)) : "–";
+// Words in the page's language (English), like the rest of the page.
+const rtf = new Intl.RelativeTimeFormat(document.documentElement.lang || "en", { numeric: "auto", style: "short" });
 function rel(t) {
   const d = t - Date.now() / 1000, a = Math.abs(d);
-  const s = a < 3600 ? Math.round(a / 60) + " min" : a < 172800 ? Math.round(a / 3600) + " h" : Math.round(a / 86400) + " d";
-  return d >= 0 ? "in " + s : s + " ago";
+  return a < 3600 ? rtf.format(Math.round(d / 60), "minute") : a < 172800 ? rtf.format(Math.round(d / 3600), "hour") : rtf.format(Math.round(d / 86400), "day");
 }
 const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; };
 
 $("who").textContent = CONF.name + (CONF.admin ? " · admin" : "");
-$("foot").textContent = "fileshare " + (CONF.version || "");
+$("foot").replaceChildren(el("span", { translate: false, textContent: "fileshare" }), " " + (CONF.version || ""));
 if (CONF.admin) $("allBox").hidden = false;
 
 let items = [];
 let sortKey = "created", desc = true;
 const selected = new Set();
+// Rows are shown a page at a time so long lists stay fast.
+const PAGE = 100;
+let limit = PAGE;
+let editing = null, focusEditor = false;
+const SORT_KEYS = ["name", "files", "size", "created", "expires_at", "owner"];
+
+// Filter, sort and the admin view live in the URL, so a reload or a shared
+// link shows the same list.
+{
+  const q = new URLSearchParams(location.search);
+  if (q.has("q")) $("filter").value = q.get("q");
+  if (SORT_KEYS.includes(q.get("sort"))) sortKey = q.get("sort");
+  if (q.has("dir")) desc = q.get("dir") !== "asc";
+  if (CONF.admin && q.get("all") === "1") $("all").checked = true;
+}
+function syncUrl() {
+  const q = new URLSearchParams();
+  const f = $("filter").value.trim();
+  if (f) q.set("q", f);
+  if (sortKey !== "created" || !desc) { q.set("sort", sortKey); q.set("dir", desc ? "desc" : "asc"); }
+  if ($("all").checked) q.set("all", "1");
+  const s = q.toString(), url = location.pathname + (s ? "?" + s : "");
+  if (url !== location.pathname + location.search) history.replaceState(null, "", url);
+}
 const key = (it) => it.kind + ":" + it.token;
 // What a row is called: its description, else the name from its files.
 const label = (it) => it.description || it.name;
 const matches = (it, f) => !f || [label(it), it.name, it.owner || ""].some((s) => s.toLowerCase().includes(f));
 
+// fetch throws a TypeError ("Failed to fetch") when the network is down.
+const why = (e) => (e instanceof TypeError ? "network error" : e.message).replace(/\.$/, "");
 function msg(id, text, cls) { $(id).textContent = text; $(id).className = "msg " + (cls || ""); }
 
 async function api(method, path, body) {
@@ -156,17 +207,17 @@ async function load() {
     items = await api("GET", "/api/me/shares" + ($("all").checked ? "?all=1" : ""));
     for (const k of [...selected]) if (!items.some((it) => key(it) === k)) selected.delete(k);
     render();
-  } catch (e) { msg("msg", "Loading failed: " + e.message, "err"); }
+  } catch (e) { msg("msg", "Loading failed: " + why(e) + ". Use Refresh to try again.", "err"); }
 }
 
 // Confirm on the button itself, where the user is looking.
 function copied(btn) {
   const t = btn.textContent;
-  btn.textContent = "copied ✓";
+  btn.textContent = "Copied";
   setTimeout(() => { btn.textContent = t; }, 2000);
 }
 function copyBtn(text, what) {
-  const b = el("button", { className: "link", type: "button", textContent: "copy", onclick: async () => {
+  const b = el("button", { className: "link", type: "button", textContent: "Copy", onclick: async () => {
     try { await navigator.clipboard.writeText(text); copied(b); msg("msg", "Copied.", "ok"); } catch (_) { prompt("Copy:", text); }
   }});
   b.setAttribute("aria-label", "Copy " + what);
@@ -190,31 +241,49 @@ function render() {
     if (on) th.setAttribute("aria-sort", desc ? "descending" : "ascending"); else th.removeAttribute("aria-sort");
   }
   const soon = Date.now() / 1000 + 86400;
-  $("rows").replaceChildren(...v.map((it) => {
+  let editor = null;
+  $("rows").replaceChildren(...v.slice(0, limit).map((it) => {
     const cb = el("input", { type: "checkbox", checked: selected.has(key(it)), onchange: (e) => { e.target.checked ? selected.add(key(it)) : selected.delete(key(it)); updateSel(); } });
     cb.setAttribute("aria-label", "Select " + label(it));
-    const name = el("td", { className: "name" }, label(it));
-    if (it.kind === "share") {
-      const ed = el("button", { className: "link", type: "button", textContent: "edit", title: "Change the description", onclick: () => describe(it) });
-      ed.setAttribute("aria-label", "Edit description of " + label(it));
-      name.append(" ", ed);
+    const name = el("td", { className: "name" });
+    if (editing === key(it)) {
+      editor = el("input", { type: "text", name: "description", value: it.description || "", maxLength: 200, autocomplete: "off", placeholder: "Description (empty to remove)…" });
+      editor.setAttribute("aria-label", "Description of " + label(it));
+      editor.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); stopEdit(it); } });
+      const save = el("button", { type: "submit", textContent: "Save" });
+      name.append(el("form", { className: "editform", onsubmit: (e) => { e.preventDefault(); saveDesc(it, editor.value, save); } },
+        editor, save, el("button", { className: "ghost", type: "button", textContent: "Cancel", onclick: () => stopEdit(it) })));
+    } else {
+      name.append(label(it));
+      if (it.kind === "share") {
+        const ed = el("button", { className: "link", type: "button", textContent: "Edit", title: "Change the description", onclick: () => startEdit(it) });
+        ed.setAttribute("aria-label", "Edit description of " + label(it));
+        ed.dataset.edit = key(it);
+        name.append(" ", ed);
+      }
     }
     if (it.description) name.append(el("span", { className: "fname" }, it.name));
     if (it.kind === "link") name.append(el("span", { className: "badge", textContent: "upload link" }));
-    else if (it.link) name.append(el("span", { className: "badge", textContent: "receiving until " + new Date(it.link.closes_at * 1000).toLocaleTimeString() }));
+    else if (it.link) name.append(el("span", { className: "badge", textContent: "receiving until " + when(it.link.closes_at) }));
     const exp = el("td", { className: "nowrap" + (it.expires_at < soon ? " soon" : ""), title: when(it.expires_at) }, rel(it.expires_at));
-    const link = el("td", { className: "nowrap" },
-      el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", textContent: it.kind === "link" ? "upload page" : "open" }),
+    const open = el("a", { href: it.url, target: "_blank", rel: "noopener noreferrer", textContent: it.kind === "link" ? "Upload Page" : "Open" });
+    open.setAttribute("aria-label", (it.kind === "link" ? "Upload page of " : "Open ") + label(it));
+    const link = el("td", { className: "nowrap" }, open,
       " · ", copyBtn(it.url, (it.kind === "link" ? "upload link of " : "link to ") + label(it)));
     if (it.link && it.kind === "share") link.append(" · ", el("span", { className: "small" }, "upload link "), copyBtn(it.link.upload_url, "upload link of " + label(it)));
-    const del = el("button", { className: "link", type: "button", textContent: it.kind === "link" ? "close" : "delete", onclick: () => remove([it]) });
+    const del = el("button", { className: "link", type: "button", textContent: it.kind === "link" ? "Close" : "Delete", onclick: () => remove([it]) });
     del.setAttribute("aria-label", (it.kind === "link" ? "Close " : "Delete ") + label(it));
-    const tds = [el("td", {}, cb), name, el("td", { className: "n" }, String(it.files)), el("td", { className: "n" }, it.kind === "link" ? "–" : human(it.size)),
-      el("td", { className: "nowrap", title: when(it.created) }, new Date(it.created * 1000).toLocaleDateString()), exp];
+    const tds = [el("td", {}, cb), name, el("td", { className: "n" }, num0.format(it.files)), el("td", { className: "n" }, it.kind === "link" ? "–" : human(it.size)),
+      el("td", { className: "nowrap", title: when(it.created) }, df.format(new Date(it.created * 1000))), exp];
     if (all) tds.push(el("td", {}, it.owner || ""));
     tds.push(link, el("td", {}, del));
     return el("tr", {}, ...tds);
   }));
+  if (editor && focusEditor) { focusEditor = false; editor.focus(); editor.select(); }
+  const rest = v.length - limit;
+  $("more").hidden = rest <= 0;
+  $("more").textContent = "Show " + num0.format(Math.min(PAGE, rest)) + " More (" + num0.format(rest) + " Not Shown)";
+  syncUrl();
   $("empty").hidden = v.length > 0;
   $("empty").textContent = items.length ? "Nothing matches the filter." : "Nothing shared right now.";
   $("count").textContent = f ? v.length + " of " + items.length : "";
@@ -226,17 +295,28 @@ function render() {
 
 function updateSel() {
   $("delSel").disabled = !selected.size;
-  $("delSel").textContent = selected.size ? "Delete selected (" + selected.size + ")" : "Delete selected";
+  $("delSel").textContent = selected.size ? "Delete Selected (" + num0.format(selected.size) + ")" : "Delete Selected";
 }
 
-async function describe(it) {
-  const d = prompt("Description (empty to remove):", it.description || "");
-  if (d === null) return;
+// Edit a description in place; Escape or Cancel goes back to the Edit button.
+function startEdit(it) { editing = key(it); focusEditor = true; render(); }
+function focusEditButton(k) {
+  for (const b of document.querySelectorAll("button[data-edit]")) if (b.dataset.edit === k) { b.focus(); return; }
+}
+function stopEdit(it) { editing = null; render(); focusEditButton(key(it)); }
+async function saveDesc(it, d, btn) {
+  btn.disabled = true; btn.textContent = "Saving…";
   try {
     await api("PATCH", "/api/me/shares/" + encodeURIComponent(it.token), { description: d });
     msg("msg", "Description saved.", "ok");
-  } catch (e) { msg("msg", "Saving failed: " + e.message, "err"); }
-  load();
+  } catch (e) {
+    msg("msg", "Saving failed: " + why(e) + ". Try again.", "err");
+    btn.disabled = false; btn.textContent = "Save";
+    return;
+  }
+  editing = null;
+  await load();
+  focusEditButton(key(it));
 }
 
 async function remove(list) {
@@ -249,18 +329,24 @@ async function remove(list) {
     for (const it of list) if (it.kind === "share" && it.link) links.push(it.link.upload_token);
     const r = await api("POST", "/api/me/delete", { shares, links });
     msg("msg", "Deleted " + r.deleted + " share(s)" + (r.closed ? ", closed " + r.closed + " link(s)" : "") + (r.failed.length ? "; " + r.failed.length + " not found" : "") + ".", r.failed.length ? "err" : "ok");
-  } catch (e) { msg("msg", "Delete failed: " + e.message, "err"); }
+  } catch (e) { msg("msg", "Delete failed: " + why(e) + ". Try again.", "err"); }
   for (const it of list) selected.delete(key(it));
   load();
 }
 
 for (const th of document.querySelectorAll("th.sort")) th.querySelector("button").addEventListener("click", () => {
   if (sortKey === th.dataset.k) desc = !desc; else { sortKey = th.dataset.k; desc = !["name", "expires_at", "owner"].includes(sortKey); }
-  render();
+  limit = PAGE; render();
 });
-$("filter").addEventListener("input", render);
-$("all").addEventListener("change", () => { selected.clear(); load(); });
-$("refresh").addEventListener("click", load);
+$("filter").addEventListener("input", () => { limit = PAGE; render(); });
+$("all").addEventListener("change", () => { selected.clear(); limit = PAGE; load(); });
+$("more").addEventListener("click", () => { limit += PAGE; render(); });
+$("refresh").addEventListener("click", async () => {
+  const b = $("refresh");
+  b.disabled = true; b.textContent = "Refreshing…";
+  await load();
+  b.disabled = false; b.textContent = "Refresh";
+});
 $("selAll").addEventListener("change", (e) => {
   const f = $("filter").value.trim().toLowerCase();
   for (const it of items) if (matches(it, f)) e.target.checked ? selected.add(key(it)) : selected.delete(key(it));
@@ -272,7 +358,7 @@ $("delAll").addEventListener("click", async () => {
   try {
     const r = await api("POST", "/api/me/delete", { all: true });
     msg("msg", "Deleted " + r.deleted + " share(s), closed " + r.closed + " link(s).", "ok");
-  } catch (e) { msg("msg", "Delete failed: " + e.message, "err"); }
+  } catch (e) { msg("msg", "Delete failed: " + why(e) + ". Try again.", "err"); }
   selected.clear(); load();
 });
 
@@ -285,28 +371,32 @@ async function loadTokens() {
       el("td", { className: "nowrap" }, when(t.created)),
       el("td", { className: "nowrap" }, t.expires_at ? when(t.expires_at) : "never"),
       el("td", { className: "nowrap" }, t.last_used ? rel(t.last_used) : "never"),
-      el("td", {}, el("button", { className: "link", type: "button", textContent: "revoke", ariaLabel: "Revoke " + t.name, onclick: async () => {
-        if (!confirm("Revoke token \"" + t.name + "\"? Anything using it stops working.")) return;
-        try { await api("DELETE", "/api/me/tokens/" + encodeURIComponent(t.id)); msg("tokMsg", "Revoked.", "ok"); } catch (e) { msg("tokMsg", "Revoke failed: " + e.message, "err"); }
+      el("td", {}, el("button", { className: "link", type: "button", textContent: "Revoke", ariaLabel: "Revoke " + t.name, onclick: async () => {
+        if (!confirm("Revoke token \u201c" + t.name + "\u201d? Anything using it stops working.")) return;
+        try { await api("DELETE", "/api/me/tokens/" + encodeURIComponent(t.id)); msg("tokMsg", "Revoked.", "ok"); } catch (e) { msg("tokMsg", "Revoke failed: " + why(e) + ". Try again.", "err"); }
         loadTokens();
       }})))));
     $("tokEmpty").hidden = v.length > 0;
-  } catch (e) { msg("tokMsg", "Loading failed: " + e.message, "err"); }
+  } catch (e) { msg("tokMsg", "Loading tokens failed: " + why(e) + ". Reload the page to try again.", "err"); }
 }
-$("tokGo").addEventListener("click", async () => {
+$("tokForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const go = $("tokGo");
+  if (go.disabled) return;
   const name = $("tokName").value.trim();
-  if (!name) { msg("tokMsg", "Give the token a name.", "err"); return; }
+  if (!name) { msg("tokMsg", "Give the token a name.", "err"); $("tokName").focus(); return; }
+  go.disabled = true; go.textContent = "Creating…";
   try {
     const r = await api("POST", "/api/me/tokens", { name, expires: $("tokExp").value });
     $("tokVal").value = r.token; $("newToken").style.display = "block"; $("tokName").value = "";
     $("tokVal").focus(); $("tokVal").select();
     msg("tokMsg", "Token created.", "ok"); loadTokens();
-  } catch (e) { msg("tokMsg", "Failed: " + e.message, "err"); }
+  } catch (e) { msg("tokMsg", "Creating the token failed: " + why(e) + ". Try again.", "err"); }
+  finally { go.disabled = false; go.textContent = "Create Token"; }
 });
-$("tokName").addEventListener("keydown", (e) => { if (e.key === "Enter") $("tokGo").click(); });
 $("tokVal").addEventListener("focus", (e) => e.target.select());
 $("tokCopy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText($("tokVal").value); $("tokCopy").textContent = "Copied"; setTimeout(() => { $("tokCopy").textContent = "Copy"; }, 2000); msg("tokMsg", "Copied.", "ok"); }
+  try { await navigator.clipboard.writeText($("tokVal").value); $("tokCopy").textContent = "Copied"; setTimeout(() => { $("tokCopy").textContent = "Copy Token"; }, 2000); msg("tokMsg", "Copied.", "ok"); }
   catch (_) { $("tokVal").focus(); $("tokVal").select(); msg("tokMsg", "Copying failed: press Ctrl+C (⌘C) to copy the selected token.", "err"); }
 });
 

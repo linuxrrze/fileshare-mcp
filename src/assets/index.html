@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
 <title>fileshare</title>
 <style>
 :root{color-scheme:light dark;--fg:#1d1d1f;--bg:#f5f5f7;--card:#fff;--muted:#6e6e73;--line:#d2d2d7;--accent:#0b63c5;--accent-fg:#fff;--ok:#1a7f37;--err:#c62828;--field:#8e8e93}
@@ -11,9 +13,13 @@
 *{box-sizing:border-box}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg)}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,sans-serif;color:var(--fg);background:var(--bg);-webkit-tap-highlight-color:transparent}
+a,button,input,select,label,[role=button]{touch-action:manipulation}
+.skip{position:absolute;left:8px;top:-48px;padding:8px 12px;border-radius:8px;background:var(--card);color:var(--accent);z-index:1}
+.skip:focus{top:8px}
+main:focus{outline:none}
 main{max-width:640px;margin:0 auto;padding:32px 16px}
-h1{font-size:22px;margin:0 0 4px}
+h1{font-size:22px;margin:0 0 4px;text-wrap:balance}
 .sub{color:var(--muted);margin:0 0 24px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
 #drop{border:2px dashed var(--field);border-radius:10px;padding:28px 12px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
@@ -23,15 +29,17 @@ h1{font-size:22px;margin:0 0 4px}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px}
 label{font-size:14px;color:var(--muted)}
 select,input[type=password]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px}
-button{font:inherit;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
+button{font:inherit;white-space:nowrap;border:0;border-radius:8px;padding:8px 16px;background:var(--accent);color:var(--accent-fg);cursor:pointer;font-weight:600}
 button.ghost{background:transparent;color:var(--accent);border:1px solid var(--field);font-weight:500}
 button.x{background:transparent;color:var(--muted);padding:0 6px;min-width:24px;min-height:24px;font-weight:400;line-height:1}
-button.x:hover{color:var(--err)}
+button:hover:not(:disabled),button:active:not(:disabled){background:color-mix(in srgb,var(--accent) 85%,var(--fg))}
+button.ghost:hover:not(:disabled),button.ghost:active:not(:disabled){background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:var(--accent)}
+button.x:hover,button.x:active{background:transparent;color:var(--err)}
 button:disabled{opacity:.5;cursor:default}
 #list{margin:12px 0 0;padding:0;list-style:none;font-size:14px;max-height:180px;overflow:auto}
 #list li{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid var(--line);word-break:break-all}
 #list li span:first-child{flex:1}
-#list li span+span{color:var(--muted);white-space:nowrap}
+#list li span+span{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 progress{width:100%;margin-top:14px;display:none}
 .pickrow{margin-top:8px}
 .pickrow button{padding:4px 10px}
@@ -45,7 +53,8 @@ progress{width:100%;margin-top:14px;display:none}
 #userbar{display:flex;gap:12px;align-items:center;justify-content:flex-end;font-size:14px;margin:-16px 0 8px;min-height:1.5em}
 #userbar form{margin:0}
 #userbar button{padding:4px 10px;font-weight:500}
-h2{font-size:17px;margin:0 0 4px}
+h2{font-size:17px;margin:0 0 4px;text-wrap:balance}
+.card>h2:first-child{margin-bottom:12px}
 input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--field);border-radius:8px;padding:6px 8px;width:7em}
 input.desc{flex:1;min-width:12em;width:auto}
 #reqResult{display:none;margin-top:16px}
@@ -53,72 +62,74 @@ input.desc{flex:1;min-width:12em;width:auto}
 </style>
 </head>
 <body>
-<main>
+<a class="skip" href="#main">Skip to content</a>
+<main id="main" tabindex="-1">
 <div id="userbar"></div>
-<h1>fileshare</h1>
+<h1 translate="no">fileshare</h1>
 <p class="sub">Share files through a secret link that expires.</p>
 <div class="card">
-  <div id="drop" tabindex="0" role="button" aria-label="Choose files">
+  <h2>Share Files</h2>
+  <div id="drop" tabindex="0" role="button" aria-labelledby="dropTitle" aria-describedby="dropDesc">
     <strong id="dropTitle">Drop files or a folder here</strong>
-    <span><span id="dropHint">or click to choose files, or paste</span> &middot; a single .zip is unpacked (good for HTML pages with images)</span>
+    <span id="dropDesc"><span id="dropHint">or click to choose files, or paste</span> &middot; a single .zip is unpacked (good for HTML pages with images)</span>
   </div>
   <input id="files" type="file" multiple hidden>
   <input id="folder" type="file" webkitdirectory hidden>
   <div class="row pickrow">
-    <button class="ghost" id="pickFolder" type="button">Choose folder&hellip;</button>
-    <button class="ghost" id="clear" type="button" hidden>Clear list</button>
+    <button class="ghost" id="pickFolder" type="button">Choose Folder&hellip;</button>
+    <button class="ghost" id="clear" type="button" hidden>Clear List</button>
   </div>
   <ul id="list" aria-label="Files to upload"></ul>
   <div class="row">
     <label for="desc">Description</label>
-    <input id="desc" class="desc" type="text" maxlength="200" placeholder="optional, e.g. Q3 report draft">
+    <input id="desc" name="description" class="desc" type="text" maxlength="200" autocomplete="off" placeholder="optional, e.g. Q3 report draft&hellip;">
   </div>
   <div class="row">
     <label for="expires">Expires after</label>
-    <select id="expires"></select>
+    <select id="expires" name="expires"></select>
   </div>
   <div class="row hidden" id="tokenRow">
     <label for="token">Upload token</label>
-    <input id="token" type="password" autocomplete="current-password">
+    <input id="token" name="token" type="password" autocomplete="current-password">
   </div>
-  <div class="row"><button id="go" disabled>Upload</button><span class="small" id="total"></span></div>
+  <div class="row"><button id="go" type="button">Upload</button><span class="small" id="total"></span></div>
   <progress id="prog" max="100" value="0" aria-label="Upload progress"></progress>
   <div id="msg" class="msg" role="status"></div>
   <div id="result">
     <label for="url">Share link</label>
-    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="url" readonly><button id="copy" type="button">Copy</button></div>
+    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="url" readonly><button id="copy" type="button">Copy Link</button></div>
     <p class="small" id="expiry"></p>
-    <div class="row"><button class="ghost" id="del" type="button">Delete now</button><a class="small" id="open" target="_blank" rel="noopener noreferrer">Open</a></div>
+    <div class="row"><button class="ghost" id="del" type="button">Delete Now</button><a class="small" id="open" target="_blank" rel="noopener noreferrer">Open Share</a></div>
   </div>
 </div>
 <div class="card" id="reqCard">
-  <h2>Request files</h2>
+  <h2>Request Files</h2>
   <p class="small" style="margin:0">Create an upload link and send it to someone. They can upload without an account; the files show up behind a link only you get.</p>
   <div class="row">
     <label for="reqDesc">Description</label>
-    <input id="reqDesc" class="desc" type="text" maxlength="200" placeholder="optional, e.g. Tax documents 2026">
+    <input id="reqDesc" name="reqDescription" class="desc" type="text" maxlength="200" autocomplete="off" placeholder="optional, e.g. Tax documents 2026&hellip;">
   </div>
   <div class="row">
     <label for="reqExpires">Link works for</label>
-    <select id="reqExpires"></select>
+    <select id="reqExpires" name="reqExpires"></select>
     <label for="reqKeep">Keep files for</label>
-    <select id="reqKeep"></select>
+    <select id="reqKeep" name="reqKeep"></select>
   </div>
   <div class="row">
     <label for="reqSize">Max size</label>
-    <input id="reqSize" type="text" placeholder="e.g. 500M">
+    <input id="reqSize" name="maxSize" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="e.g. 500M&hellip;">
     <label for="reqFiles">Max files</label>
-    <input id="reqFiles" type="text" inputmode="numeric" placeholder="any">
+    <input id="reqFiles" name="maxFiles" type="text" inputmode="numeric" autocomplete="off" placeholder="any, e.g. 10&hellip;">
   </div>
-  <div class="row"><button id="reqGo" type="button">Create upload link</button></div>
+  <div class="row"><button id="reqGo" type="button">Create Upload Link</button></div>
   <div id="reqMsg" class="msg" role="status"></div>
   <div id="reqResult">
     <label for="reqUrl">Upload link &ndash; send this</label>
-    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="reqUrl" readonly><button id="reqCopy" type="button">Copy</button></div>
+    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="reqUrl" readonly><button id="reqCopy" type="button">Copy Upload Link</button></div>
     <p class="small" id="reqInfo"></p>
     <label for="reqShare">Your link to the uploaded files &ndash; keep this</label>
-    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="reqShare" readonly><button id="reqCopyShare" type="button">Copy</button></div>
-    <div class="row"><button class="ghost" id="reqCancel" type="button">Close upload link</button><button class="ghost" id="reqDel" type="button">Delete files</button><a class="small" id="reqOpen" target="_blank" rel="noopener noreferrer">Open files</a></div>
+    <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input id="reqShare" readonly><button id="reqCopyShare" type="button">Copy Files Link</button></div>
+    <div class="row"><button class="ghost" id="reqCancel" type="button">Close Upload Link</button><button class="ghost" id="reqDel" type="button">Delete Files</button><a class="small" id="reqOpen" target="_blank" rel="noopener noreferrer">Open Files</a></div>
   </div>
 </div>
 <p class="small" id="foot"></p>
@@ -129,31 +140,39 @@ const $ = id => document.getElementById(id);
 let picked = []; // [{file, path}]
 let last = null;
 
-const human = n => { const u=['B','KiB','MiB','GiB','TiB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return (i?n.toFixed(1):n)+' '+u[i]; };
-$('foot').textContent = `fileshare ${CONF.version || ''} · max ${human(CONF.maxUpload||0)} per upload`;
+const num1 = new Intl.NumberFormat(undefined, {minimumFractionDigits: 1, maximumFractionDigits: 1});
+const num0 = new Intl.NumberFormat();
+const human = n => { const u=['B','KiB','MiB','GiB','TiB']; let i=0; while(n>=1024&&i<u.length-1){n/=1024;i++} return (i?num1.format(n):num0.format(n))+'\u00a0'+u[i]; };
+const dt = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+const when = t => dt.format(new Date(t*1000));
+// The brand name must not be machine-translated.
+function foot(rest) {
+  $('foot').replaceChildren(Object.assign(document.createElement('span'), {translate: false, textContent: 'fileshare'}), ` ${CONF.version || ''}${rest}`);
+}
+foot(` · max ${human(CONF.maxUpload||0)} per upload`);
 if (CONF.login) {
   const bar = $('userbar');
   if (CONF.user) {
     const out = document.createElement('form');
     out.method = 'post'; out.action = 'auth/logout';
-    out.append(Object.assign(document.createElement('button'), {className: 'ghost', type: 'submit', textContent: 'Log out'}));
+    out.append(Object.assign(document.createElement('button'), {className: 'ghost', type: 'submit', textContent: 'Log Out'}));
     bar.append(Object.assign(document.createElement('span'), {className: 'small', textContent: CONF.user.name}),
-      Object.assign(document.createElement('a'), {href: 'me', textContent: 'My shares'}), out);
+      Object.assign(document.createElement('a'), {href: 'me', textContent: 'My Shares'}), out);
   } else {
-    bar.append(Object.assign(document.createElement('a'), {href: 'auth/login?next=/', textContent: 'Log in'}));
+    bar.append(Object.assign(document.createElement('a'), {href: 'auth/login?next=/', textContent: 'Log In'}));
   }
 }
 if (CONF.uploadAllowed === false) {
   // The API would refuse anyway: read-only network, login needed, or an
   // account without upload rights.
-  $('foot').textContent = `fileshare ${CONF.version || ''}`;
+  foot('');
   const card = document.querySelector('.card');
-  for (const el of card.children) el.classList.add('hidden');
+  for (const el of card.children) if (el.tagName !== 'H2') el.classList.add('hidden');
   $('reqCard').classList.add('hidden');
   const p = Object.assign(document.createElement('p'), {className: 'small', style: 'margin:0'});
   if (CONF.user) p.textContent = 'Your account may not upload. Share links work for everyone.';
   else if (CONF.login && CONF.requireLogin) {
-    p.append('Log in to upload. ', Object.assign(document.createElement('a'), {href: 'auth/login?next=/', textContent: 'Log in'}));
+    p.append('Log in to upload. ', Object.assign(document.createElement('a'), {href: 'auth/login?next=/', textContent: 'Log In'}));
   } else {
     p.textContent = 'Uploads are only possible from the internal network' + (CONF.login ? ' or after logging in' : '') + '. Share links work from anywhere.';
   }
@@ -190,14 +209,19 @@ function render() {
   }));
   $('clear').hidden = !picked.length;
   const total = picked.reduce((a,p)=>a+p.file.size,0);
-  // Check the limits before sending: the server would refuse with 413 only
-  // after the browser has uploaded up to MAX_UPLOAD_SIZE bytes.
-  let problem = '';
-  if (CONF.maxFiles && picked.length > CONF.maxFiles) problem = `Too many files: ${picked.length} (limit ${CONF.maxFiles}).`;
-  else if (CONF.maxUpload && total > CONF.maxUpload) problem = `Too large: ${human(total)} in total (limit ${human(CONF.maxUpload)} per upload).`;
+  const bad = picked.length ? problem() : '';
   $('total').textContent = picked.length ? `${picked.length} file(s), ${human(total)}` : '';
-  if (problem || $('msg').classList.contains('err')) msg(problem, problem ? 'err' : '');
-  $('go').disabled = !picked.length || !!problem;
+  if (bad || $('msg').classList.contains('err')) msg(bad, bad ? 'err' : '');
+}
+// Check the limits before sending: the server would refuse with 413 only
+// after the browser has uploaded up to MAX_UPLOAD_SIZE bytes. The Upload
+// button stays enabled so a click can say what is missing.
+function problem() {
+  const total = picked.reduce((a,p)=>a+p.file.size,0);
+  if (!picked.length) return 'Choose files to upload first.';
+  if (CONF.maxFiles && picked.length > CONF.maxFiles) return `Too many files: ${picked.length} (limit ${CONF.maxFiles}). Remove some from the list.`;
+  if (CONF.maxUpload && total > CONF.maxUpload) return `Too large: ${human(total)} in total (limit ${human(CONF.maxUpload)} per upload). Remove some files from the list.`;
+  return '';
 }
 // Adding a file with a path already in the list replaces it instead of
 // sending the same name twice.
@@ -230,7 +254,11 @@ document.addEventListener('paste', e => {
   if (f && f.length) { e.preventDefault(); addFiles(f, false); }
 });
 let busy = false;
-window.addEventListener('beforeunload', e => { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+// Warn before leaving while uploading, with picked files not yet sent, or
+// when a new link would be lost: without an account, nothing else lists it.
+window.addEventListener('beforeunload', e => {
+  if (busy || picked.length || (!CONF.user && (last || req))) { e.preventDefault(); e.returnValue = ''; }
+});
 ['dragenter','dragover'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('over'); }));
 ['dragleave','drop'].forEach(t => $('drop').addEventListener(t, () => $('drop').classList.remove('over')));
 $('drop').addEventListener('drop', async e => {
@@ -249,6 +277,8 @@ $('drop').addEventListener('drop', async e => {
 function msg(text, cls) { $('msg').textContent = text; $('msg').className = 'msg ' + (cls||''); }
 
 $('go').onclick = () => {
+  const bad = problem();
+  if (bad) { msg(bad, 'err'); $('drop').focus(); return; }
   const fd = new FormData();
   fd.append('expires', $('expires').value);
   if ($('desc').value.trim()) fd.append('description', $('desc').value.trim());
@@ -267,7 +297,7 @@ $('go').onclick = () => {
     const pct = Math.floor(100*e.loaded/e.total);
     $('prog').value = pct;
     // announce in 10 % steps, not on every progress event
-    if (pct >= shown + 10 || pct === 100) { shown = pct; msg(`Uploading… ${pct} %`); }
+    if (pct >= shown + 10 || pct === 100) { shown = pct; msg(`Uploading… ${pct}\u00a0%`); }
   };
   xhr.onloadend = () => { busy = false; };
   xhr.onload = () => {
@@ -275,16 +305,16 @@ $('go').onclick = () => {
     if (xhr.status === 201) {
       last = JSON.parse(xhr.responseText);
       $('url').value = last.url; $('open').href = last.url;
-      $('expiry').textContent = `Expires ${new Date(last.expires_at_unix*1000).toLocaleString()}. Anyone with the link can open it.`;
-      $('result').style.display = 'block'; msg('Uploaded.', 'ok');
+      $('expiry').textContent = `Expires ${when(last.expires_at_unix)}. Anyone with the link can open it.`;
+      $('result').style.display = 'block'; msg('Uploaded.', 'ok'); $('go').disabled = false;
       picked = []; $('desc').value = ''; render();
       $('url').focus(); $('url').select();
     } else {
-      const hint = xhr.status === 401 && CONF.tokenRequired ? ' Check the upload token.' : '';
-      msg(`Upload failed (${xhr.status}): ${xhr.responseText.trim()}${hint}`, 'err'); $('go').disabled = false;
+      const hint = xhr.status === 401 && CONF.tokenRequired ? ' Check the upload token and upload again.' : ' Fix the problem and upload again.';
+      msg(`Upload failed (${xhr.status}): ${xhr.responseText.trim().replace(/\.?$/, '.')}${hint}`, 'err'); $('go').disabled = false;
     }
   };
-  xhr.onerror = () => { $('prog').style.display='none'; msg('Upload failed: network error', 'err'); $('go').disabled = false; };
+  xhr.onerror = () => { $('prog').style.display='none'; msg('Upload failed: network error. Check your connection and upload again.', 'err'); $('go').disabled = false; };
   xhr.send(fd);
 };
 // ---- request files (upload links)
@@ -307,49 +337,57 @@ $('reqGo').onclick = async () => {
   try {
     const r = await fetch('api/drop?' + q, {method: 'POST', headers: authHeaders()});
     const text = await r.text();
-    if (r.status !== 201) { reqMsg(`Failed (${r.status}): ${text.trim()}`, 'err'); return; }
+    if (r.status !== 201) { reqMsg(`Creating the upload link failed (${r.status}): ${text.trim().replace(/\.?$/, '.')} Fix the problem and try again.`, 'err'); return; }
     req = JSON.parse(text);
     $('reqUrl').value = req.upload_url;
     $('reqShare').value = req.share_url; $('reqOpen').href = req.share_url;
-    $('reqInfo').textContent = `Works until ${new Date(req.upload_expires_at_unix*1000).toLocaleString()}, up to ${req.max_files} file(s) and ${human(req.max_size)}. ` +
+    $('reqInfo').textContent = `Works until ${when(req.upload_expires_at_unix)}, up to ${req.max_files} file(s) and ${human(req.max_size)}. ` +
       `After the first upload it stays open ${Math.round(req.grace_seconds/60)} minutes for more files, then closes. ` +
       `Files are kept ${$('reqKeep').selectedOptions[0].text} after the latest upload.`;
     $('reqResult').style.display = 'block'; reqMsg('Upload link created.', 'ok');
     $('reqUrl').focus(); $('reqUrl').select();
-  } catch (e) { reqMsg('Failed: ' + e, 'err'); }
+  } catch (e) { reqMsg('Creating the upload link failed: network error. Check your connection and try again.', 'err'); }
   finally { $('reqGo').disabled = false; }
 };
 // Copy a field and confirm on the button itself, where the user is looking.
 async function copyField(id, btn, say) {
   try {
     await navigator.clipboard.writeText($(id).value);
-    btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy', 2000);
+    const label = btn.dataset.label || (btn.dataset.label = btn.textContent);
+    btn.textContent = 'Copied'; setTimeout(() => btn.textContent = label, 2000);
     say('Link copied.', 'ok');
   } catch { $(id).focus(); $(id).select(); say('Copying failed: press Ctrl+C (\u2318C) to copy the selected link.', 'err'); }
 }
 for (const f of ['url', 'reqUrl', 'reqShare']) $(f).addEventListener('focus', e => e.target.select());
 $('reqCopy').onclick = () => copyField('reqUrl', $('reqCopy'), reqMsg);
 $('reqCopyShare').onclick = () => copyField('reqShare', $('reqCopyShare'), reqMsg);
+const NET = 'network error. Check your connection and try again.';
 $('reqCancel').onclick = async () => {
-  if (!req) return;
-  const r = await fetch(`api/drop/${req.upload_token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
-  reqMsg(r.ok ? 'Upload link closed. Files already uploaded stay.' : `Close failed (${r.status}): ${(await r.text()).trim()}`, r.ok ? 'ok' : 'err');
+  if (!req || !confirm('Close the upload link? Nobody can upload with it any more, and it can\u2019t be reopened. Files already uploaded stay.')) return;
+  try {
+    const r = await fetch(`api/drop/${req.upload_token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
+    reqMsg(r.ok ? 'Upload link closed. Files already uploaded stay.' : `Closing failed (${r.status}): ${(await r.text()).trim().replace(/\.?$/, '.')} Try again.`, r.ok ? 'ok' : 'err');
+  } catch { reqMsg('Closing failed: ' + NET, 'err'); }
 };
 $('reqDel').onclick = async () => {
-  if (!req || !confirm('Delete the uploaded files and close the upload link? This can\'t be undone.')) return;
-  const r = await fetch(`api/share/${req.token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
-  if (r.ok || r.status === 404) {
-    // deleting the files closes the link as well
-    await fetch(`api/drop/${req.upload_token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
-    $('reqResult').style.display = 'none'; reqMsg(r.ok ? 'Files deleted, link closed.' : 'No files yet; link closed.', 'ok'); req = null;
-  } else reqMsg(`Delete failed (${r.status})`, 'err');
+  if (!req || !confirm('Delete the uploaded files and close the upload link? This can\u2019t be undone.')) return;
+  try {
+    const r = await fetch(`api/share/${req.token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
+    if (r.ok || r.status === 404) {
+      // deleting the files closes the link as well
+      await fetch(`api/drop/${req.upload_token}`, {method: 'DELETE', headers: {'X-Delete-Token': req.delete_token}});
+      $('reqResult').style.display = 'none'; reqMsg(r.ok ? 'Files deleted, link closed.' : 'No files yet; link closed.', 'ok'); req = null;
+    } else reqMsg(`Delete failed (${r.status}). Try again.`, 'err');
+  } catch { reqMsg('Delete failed: ' + NET, 'err'); }
 };
 
 $('copy').onclick = () => copyField('url', $('copy'), msg);
 $('del').onclick = async () => {
   if (!last || !confirm('Delete this share now? The link stops working immediately.')) return;
-  const r = await fetch(`api/share/${last.token}`, {method:'DELETE', headers:{'X-Delete-Token': last.delete_token}});
-  if (r.ok) { $('result').style.display='none'; msg('Deleted.', 'ok'); last = null; } else msg(`Delete failed (${r.status})`, 'err');
+  try {
+    const r = await fetch(`api/share/${last.token}`, {method:'DELETE', headers:{'X-Delete-Token': last.delete_token}});
+    if (r.ok) { $('result').style.display='none'; msg('Deleted.', 'ok'); last = null; } else msg(`Delete failed (${r.status}). Try again.`, 'err');
+  } catch { msg('Delete failed: ' + NET, 'err'); }
 };
 </script>
 </body>
