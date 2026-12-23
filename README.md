@@ -42,6 +42,17 @@ Upload page and **Request files**:
   <img src="docs/screenshots/my-shares.png" width="760" alt="The /me page: sortable list of shares and upload links with descriptions, expiry, links and delete buttons, and the personal access tokens section with a newly created token">
 </p>
 
+The same pages in German (**Deutsch**), picked from the browser's language
+or the switcher at the bottom of each page:
+
+<p align="center">
+  <img src="docs/screenshots/upload-de.png" width="480" alt="Upload page in German: Dateien teilen, with the share link, Link kopieren and Jetzt löschen, and the Dateien anfordern card below">
+  <img src="docs/screenshots/request-files-de.png" width="380" alt="Dateien anfordern card in German: an upload link to send and the private link to the uploaded files">
+</p>
+<p align="center">
+  <img src="docs/screenshots/my-shares-de.png" width="760" alt="The /me page in German: Meine Freigaben with shares, upload links and personal access tokens, dates as 23.12.2026 and sizes as 46,9 KiB">
+</p>
+
 ## Quick start
 
 ```sh

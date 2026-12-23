@@ -194,6 +194,7 @@ const STRINGS = {
     editTitle: "Change the description",
     editOf: "Edit description of {name}",
     uploadLinkBadge: "upload link",
+    noFilesYet: "Upload link (no files yet)",
     receivingUntil: "receiving until {when}",
     uploadPage: "Upload Page",
     uploadPageOf: "Upload page of {name}",
@@ -280,6 +281,7 @@ const STRINGS = {
     editTitle: "Beschreibung ändern",
     editOf: "Beschreibung von {name} bearbeiten",
     uploadLinkBadge: "Upload-Link",
+    noFilesYet: "Upload-Link (noch keine Dateien)",
     receivingUntil: "empfängt bis {when}",
     uploadPage: "Upload-Seite",
     uploadPageOf: "Upload-Seite von {name}",
@@ -355,9 +357,12 @@ function syncUrl() {
   if (url !== location.pathname + location.search) history.replaceState(null, "", url);
 }
 const key = (it) => it.kind + ":" + it.token;
+// The name from a row's files; an unused upload link has none, and the
+// API's English placeholder for it is translated here.
+const fname = (it) => it.kind === "link" ? t("noFilesYet") : it.name;
 // What a row is called: its description, else the name from its files.
-const label = (it) => it.description || it.name;
-const matches = (it, f) => !f || [label(it), it.name, it.owner || ""].some((s) => s.toLowerCase().includes(f));
+const label = (it) => it.description || fname(it);
+const matches = (it, f) => !f || [label(it), fname(it), it.owner || ""].some((s) => s.toLowerCase().includes(f));
 
 // fetch throws a TypeError ("Failed to fetch") when the network is down.
 const why = (e) => (e instanceof TypeError ? t("networkError") : e.message).replace(/\.$/, "");
@@ -434,7 +439,7 @@ function render() {
         cell.append(" ", ed);
       }
     }
-    if (it.description) cell.append(el("span", { className: "fname" }, it.name));
+    if (it.description) cell.append(el("span", { className: "fname" }, fname(it)));
     if (it.kind === "link") cell.append(el("span", { className: "badge", textContent: t("uploadLinkBadge") }));
     else if (it.link) cell.append(el("span", { className: "badge", textContent: t("receivingUntil", { when: when(it.link.closes_at) }) }));
     const exp = el("td", { className: "nowrap" + (it.expires_at < soon ? " soon" : ""), title: when(it.expires_at) }, rel(it.expires_at));

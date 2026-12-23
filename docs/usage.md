@@ -27,7 +27,10 @@ scripts and agents; the pages show German text for the common error
 statuses. Listings on a separate `CONTENT_URL` host don't see the cookie and
 go by `Accept-Language` alone.
 
-![Upload page](screenshots/upload.png)
+<p align="center">
+  <img src="screenshots/upload.png" width="380" alt="Upload page in English after an upload">
+  <img src="screenshots/upload-de.png" width="380" alt="The same upload page in German">
+</p>
 
 ## curl
 ```sh
