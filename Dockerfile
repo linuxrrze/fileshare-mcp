@@ -5,7 +5,7 @@
 # .github/scripts/add-banner.sh only adds the rendered banner text, which the
 # binary prints on start (there is no shell for the usual wrapper).
 
-FROM rust:1.99-alpine AS build
+FROM rust:1.100-alpine AS build
 RUN apk add --no-cache musl-dev \
  && cargo install --locked cargo-auditable@0.7.7
 WORKDIR /src
